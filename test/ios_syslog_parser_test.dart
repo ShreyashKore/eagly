@@ -239,6 +239,41 @@ void main() {
       expect(parser.flush()?.message, 'after');
     });
 
+    test('timestamps keep their milliseconds across seconds and fractions', () {
+      final parser = IosSyslogParser(now: () => DateTime(2026, 11, 15));
+      final logs = [
+        for (final time in [
+          'Nov 15 14:03:07.250117',
+          'Nov 15 14:03:07.999999',
+          'Nov 15 14:03:08.5',
+          'Nov 15 14:03:08',
+          'Nov  9 09:00:00.010',
+        ])
+          ...parser.addLine('$time Runner[812] <Notice>: at $time'),
+        ?parser.flush(),
+      ];
+
+      expect(logs.map((entry) => entry.timestamp), [
+        '2026-11-15 14:03:07.250',
+        '2026-11-15 14:03:07.999',
+        '2026-11-15 14:03:08.500',
+        '2026-11-15 14:03:08.000',
+        '2026-11-09 09:00:00.010',
+      ]);
+    });
+
+    test('a line with an unknown month is not a header', () {
+      final parser = IosSyslogParser(now: () => DateTime(2026, 11, 15));
+      parser.addLine('Nov 15 14:03:07.250117 Runner[812] <Notice>: first');
+      parser.addLine('Abc 15 14:03:07.250117 Runner[812] <Notice>: second');
+
+      expect(
+        parser.flush()?.message,
+        'first\nAbc 15 14:03:07.250117 '
+        'Runner[812] <Notice>: second',
+      );
+    });
+
     test('preserves unknown iOS raw level values', () {
       final parser = IosSyslogParser(now: () => DateTime(2026, 4, 23));
 

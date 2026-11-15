@@ -12,6 +12,23 @@ FLUTTER-6V and FLUTTER-M sent nothing from 1.7.0 on, so those fixes hold; resolv
 Sentry (they reopen as regressions if they recur). New since the snapshot: C10, and
 FLUTTER-7Y and -85 under C6. C8 is now understood and fixed.
 
+**Re-checked 2026-11-14:** symbols upload from 1.8.2+58 on, so its hang stacks are readable.
+[FLUTTER-AR](https://gyanoba.sentry.io/issues/FLUTTER-AR) (33 events on 1.8.2, one user,
+one session) is a busy iPhone's syslog stream saturating the main isolate. No single frame
+dominates: 10 stacks sit in `IosSyslogParser` (header regex, `normalizeTimestamp`), 5 in
+`LogController._flushPendingLogs` → `_reconcileFilteredCache`, 10 in engine message handling
+and flutter_rust_bridge decoding, and only 2 in GC; memory is flat at ~500 MB. Rust sent one
+bridge message per record, and `os_trace_relay` carries every process (tens of thousands of
+records a second). **Fixed on `fix/ios-syslog-main-thread`:** Rust sends records in
+50 ms / 1,000-record batches; `IosSyslogParser` normalises each second's timestamp once
+instead of building a local `DateTime` per line, and no longer compiles a regex per call
+(about 8 → 4.5 µs an entry in a JIT test run); and `_reconcileFilteredCache` runs once per
+flush rather than per entry. Still on the main isolate: the header regex (~1.4 µs an entry)
+and per-entry stream events. If FLUTTER-AR recurs after the release that ships this, the
+next step is parsing in a background isolate. [FLUTTER-KW](https://gyanoba.sentry.io/issues/FLUTTER-KW)
+(1 event, a 2015 MacBook Air on macOS 12 with 250 MB free, laying out text) is a slow machine;
+leave it. The one 1.8.4 hang is from a local `eagly-alpha.app` build without symbols.
+
 ## Priority 1: App hangs (macOS main thread blocked ≥ 2 s)
 
 | Group | Issues | Events | Users | Env | Read |

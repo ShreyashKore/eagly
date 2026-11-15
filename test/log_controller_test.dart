@@ -648,6 +648,45 @@ void main() {
   );
 
   test(
+    'one flush that overflows the buffer keeps the filtered list in step',
+    () async {
+      final log = createLog(settings: testSettings(logLinesLimit: 5));
+
+      applyTypedFilter(log, 'keep');
+      await log.startLogcat();
+      for (var index = 0; index < 4; index++) {
+        service.emit(testLogEntry(message: 'keep early $index'));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      // Built now, so the next flush updates it rather than rebuilding it.
+      expect(
+        log.filteredLogs.where((entry) => !entry.isSpecialEntry),
+        hasLength(4),
+      );
+
+      // One flush that evicts earlier lines and some of its own.
+      for (var index = 0; index < 30; index++) {
+        service.emit(
+          testLogEntry(message: index.isEven ? 'keep $index' : 'drop $index'),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      final stored = log.logs
+          .where((entry) => entry.message.contains('keep'))
+          .map((entry) => entry.message)
+          .toList();
+      expect(stored.length, lessThan(19), reason: 'some keep lines evicted');
+      expect(
+        log.filteredLogs
+            .where((entry) => !entry.isSpecialEntry)
+            .map((entry) => entry.message),
+        stored,
+      );
+    },
+  );
+
+  test(
     'a package filter keeps an unresolved-PID line once its package is learned',
     () async {
       final log = createLog(settings: testSettings(logLinesLimit: 3));

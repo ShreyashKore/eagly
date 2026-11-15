@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'ios.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `advertise_pairable_host`, `afc_client`, `basename`, `claim_syslog_session`, `connect_usbmuxd`, `connect`, `describe`, `domain`, `download_recursive`, `flatten`, `forget_pairing_session`, `forget_syslog_session`, `forget_wireless_pairing`, `format_os_trace_log`, `host_identity`, `installation_proxy`, `ios_app_bundle_path`, `is_crash_report`, `is_hidden_app`, `is_missing_pair_record`, `is_network`, `is_network`, `is_skippable_record_error`, `join_afc_path`, `load_or_create_host_identity`, `lockdown`, `mdns_hostname`, `message`, `pair_event`, `pair_one_device`, `persist_host_identity`, `provider_for`, `read_afc_file`, `read_host_identity_file`, `register_pairing_session`, `route_for`, `status`, `string_value`, `upload_recursive`, `usbmuxd_device`
+// These functions are ignored because they are not marked as `pub`: `advertise_pairable_host`, `afc_client`, `basename`, `claim_syslog_session`, `connect_usbmuxd`, `connect`, `describe`, `domain`, `download_recursive`, `flatten`, `forget_pairing_session`, `forget_syslog_session`, `forget_wireless_pairing`, `format_os_trace_log`, `forward_in_batches`, `host_identity`, `installation_proxy`, `ios_app_bundle_path`, `is_crash_report`, `is_hidden_app`, `is_missing_pair_record`, `is_network`, `is_network`, `is_skippable_record_error`, `join_afc_path`, `load_or_create_host_identity`, `lockdown`, `mdns_hostname`, `message`, `pair_event`, `pair_one_device`, `persist_host_identity`, `provider_for`, `read_afc_file`, `read_host_identity_file`, `register_pairing_session`, `route_for`, `status`, `string_value`, `upload_recursive`, `usbmuxd_device`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Advertised`, `HostIdentity`, `Route`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`
 
@@ -92,14 +92,19 @@ Future<IosDeviceDomains> readIosDeviceDomains({required String udid}) =>
 /// `idevicesyslog` reads: unlike the legacy `syslog_relay` it carries Info and
 /// Debug messages, sub-second timestamps, and a clean process name instead of
 /// the device hostname. Each record is formatted into the text line the shared
-/// [`IosSyslogParser`] expects (see [`format_os_trace_log`]) and emitted as one
-/// string; a whole message may span lines, and Dart splits records with
-/// `parseLogRecords` rather than the CLI's line-by-line `parseLogLines`.
+/// [`IosSyslogParser`] expects (see [`format_os_trace_log`]); a whole message
+/// may span lines, and Dart splits records with `parseLogRecords` rather than
+/// the CLI's line-by-line `parseLogLines`.
+///
+/// Records are sent in batches, in order (see [`forward_in_batches`]): a busy
+/// iPhone logs thousands of records a second, and one bridge message per
+/// record kept the app's main thread busy enough to hang it (Sentry
+/// FLUTTER-AR).
 ///
 /// Connecting happens before the stream starts, so a device that refuses the
 /// service sends the stream an error the caller can show — the CLI path could
 /// only infer that from stderr after an empty stream.
-Stream<String> startIosSyslog({
+Stream<List<String>> startIosSyslog({
   required String udid,
   required String sessionId,
 }) => RustLib.instance.api.crateApiIosStartIosSyslog(

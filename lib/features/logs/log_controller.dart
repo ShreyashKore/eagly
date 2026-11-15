@@ -982,12 +982,17 @@ class LogController(super.session, {required LogTabSettings initialSettings})
     return _cachedFilteredLogs!;
   }
 
-  /// Incrementally updates [_cachedFilteredLogs] after an append (and any
-  /// eviction it triggered) instead of invalidating it, so a live-tail flush
-  /// doesn't force a full rescan of the whole buffer. No-ops when the cache
-  /// is already stale (filter/level changed since it was built) or unbuilt —
-  /// the next [filteredLogs] access rebuilds it from scratch in that case.
-  void _reconcileFilteredCache(LogEntry? added, List<LogEntry> evicted) {
+  /// Incrementally updates [_cachedFilteredLogs] after appending [added] (and
+  /// any eviction that triggered, which may include some of [added]) instead
+  /// of invalidating it, so a live-tail flush doesn't force a full rescan of
+  /// the whole buffer. No-ops when the cache is already stale (filter/level
+  /// changed since it was built) or unbuilt — the next [filteredLogs] access
+  /// rebuilds it from scratch in that case.
+  ///
+  /// Takes a whole flush at once: checking staleness builds the filter
+  /// signature, and doing that per entry cost real time on a busy iPhone
+  /// (Sentry FLUTTER-AR).
+  void _reconcileFilteredCache(List<LogEntry> added, List<LogEntry> evicted) {
     final cached = _cachedFilteredLogs;
     if (cached == null) return;
     if (_lastAppliedFilterSignature != _appliedFilterSignature ||
@@ -995,13 +1000,15 @@ class LogController(super.session, {required LogTabSettings initialSettings})
       return;
     }
 
-    if (evicted.isNotEmpty) {
-      final evictedIds = evicted.map((entry) => entry.id).toSet();
+    final evictedIds = {for (final entry in evicted) entry.id};
+    if (evictedIds.isNotEmpty) {
       cached.removeWhere((entry) => evictedIds.contains(entry.id));
     }
 
-    if (added != null && _matchesLogFilters(added)) {
-      cached.add(added);
+    for (final entry in added) {
+      if (!evictedIds.contains(entry.id) && _matchesLogFilters(entry)) {
+        cached.add(entry);
+      }
     }
   }
 
@@ -1295,7 +1302,7 @@ class LogController(super.session, {required LogTabSettings initialSettings})
       clearSelectedRows(notify: false);
     }
 
-    _reconcileFilteredCache(entry, evictedLogs);
+    _reconcileFilteredCache([entry], evictedLogs);
     _invalidateSearchMatches();
     _notify();
 
@@ -1563,15 +1570,13 @@ class LogController(super.session, {required LogTabSettings initialSettings})
     _syncLogBufferFilterIfDirty();
     _detectFrameworks(pendingLogs);
 
-    var evictedMemoryBytes = 0;
-    var didEvictStoredLogs = false;
+    final evictedLogs = <LogEntry>[];
     for (final logEntry in pendingLogs) {
-      final evictedLogs = _logsBuffer.append(logEntry);
-      _reconcileFilteredCache(logEntry, evictedLogs);
-      if (evictedLogs.isEmpty) continue;
-      didEvictStoredLogs = true;
-      evictedMemoryBytes += estimateLogsBytes(evictedLogs);
+      evictedLogs.addAll(_logsBuffer.append(logEntry));
     }
+    _reconcileFilteredCache(pendingLogs, evictedLogs);
+    final didEvictStoredLogs = evictedLogs.isNotEmpty;
+    final evictedMemoryBytes = estimateLogsBytes(evictedLogs);
 
     _logsMemoryBytes += pendingLogsMemoryBytes - evictedMemoryBytes;
     if (_logsMemoryBytes < 0) {
