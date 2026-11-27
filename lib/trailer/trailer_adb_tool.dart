@@ -15,8 +15,8 @@ class TrailerAdbTool extends AdbTool {
   }
 
   @override
-  Future<List<Device>> getDevices() async {
-    final devices = await super.getDevices();
+  Future<List<Device>> getDevices({Duration maxAge = Duration.zero}) async {
+    final devices = await super.getDevices(maxAge: maxAge);
     final shown = <Device>[];
     for (final device in devices) {
       if (!TrailerDevices.isEmulator(device.id)) continue;
