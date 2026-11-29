@@ -148,8 +148,8 @@ rows, which were checked on 2026-10-29.
   - The MCP server redacts sensitive headers by default.
 
   Plugins must inherit all three.
-- **The repo has no LICENSE file.** The plugin SDK and the API types need an explicit licence
-  before anyone can build on them (§11).
+- **The app is MIT-licensed (`LICENSE`), but the plugin SDK and the API types need an explicit
+  licence of their own** before anyone can build on them (§11).
 
 ## 4. Options considered
 
@@ -674,7 +674,7 @@ keychain, idle unload, optional permissions, and team policy.
    personal data in a screen recording.
 8. **MCP crossover.** Plugin tools reach agents only with two switches on. Plugin output is
    untrusted text for the agent, too.
-9. **Licensing and terms.** The repo has no LICENSE. The SDK needs one (MIT is usual), and the
+9. **Licensing and terms.** The app is MIT. The SDK needs a licence too (MIT is usual), and the
    registry needs terms: what is allowed, takedowns, naming ("Eagly" in a plugin name), and id
    squatting.
 10. **A security contact.** A `SECURITY.md` and a way to report a malicious plugin, with a
