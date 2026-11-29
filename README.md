@@ -7,7 +7,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-3.x-0175C2?logo=dart&logoColor=white)](https://dart.dev)
 [![Desktop](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-informational?logo=apple&logoColor=white)](https://flutter.dev/desktop)
-[![Size](https://img.shields.io/badge/Download-under%2050%20MB-brightgreen)](#download)
+[![Size](https://img.shields.io/badge/Download-under%2060%20MB-brightgreen)](#download)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
@@ -17,8 +17,8 @@
 macOS, and Linux** — no Android Studio, no Xcode, and no command-line setup required.
 It works as a **universal ADB** and **universal logcat** console: stream live logs,
 mirror and control the screen, browse files, read iOS crashes, and install apps. `adb`
-comes bundled, iOS support is built in through a native Rust library, the whole app is
-**under 50 MB**, and it stays light on memory.
+comes bundled, iOS support is built in through a native Rust library, the download is
+**under 60 MB**, and it stays light on memory.
 
 <p align="center">
   <a href="https://youtu.be/J2qIVXgC3Fk">
@@ -81,8 +81,9 @@ For all versions and changelogs, see the [Releases](https://github.com/ShreyashK
 > xattr -rd com.apple.quarantine /Applications/eagly.app
 > ```
 
-Every build is **under 50 MB** and runs with a low memory footprint. Eagly bundles `adb`
-and talks to iOS devices through a built-in native library, so there's nothing else to
+The Windows installer and the Linux .deb are about **30–35 MB**, the macOS .dmg is
+**under 60 MB**, and the app runs with a low memory footprint. Eagly bundles `adb` and
+talks to iOS devices through a built-in native library, so there's nothing else to
 install. **On Windows, iTunes must be installed for iOS device
 support.**
 
@@ -126,7 +127,7 @@ support.**
   **Windows, Ubuntu / Linux, and macOS**.
 - 🚫 **View logs without Android Studio or Xcode** — read live device logs and crashes
   without installing heavyweight IDEs or SDKs.
-- 🪶 **Small & efficient** — **under 50 MB** to download and a low memory footprint, so
+- 🪶 **Small & efficient** — **under 60 MB** to download and a low memory footprint, so
   it launches instantly and stays out of the way while you debug.
 
 ---
