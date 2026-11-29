@@ -247,6 +247,42 @@ void main() {
       advance(const Duration(milliseconds: 5));
       expect(logLine('after the step'), isNull);
     });
+
+    test('app-log crumbs stamped behind the newest are still filtered', () {
+      // A step under the tolerance keeps the watermark, so live crumbs carry
+      // stamps older than it; their origin hint says they are not replays.
+      expect(logLine('before'), isNotNull);
+      now = now.subtract(const Duration(milliseconds: 500));
+      final kept = storm(100, Duration.zero, (_) {
+        return logLine('Found 4 device(s)');
+      });
+      expect(kept, hasLength(1));
+    });
+
+    test('a clock stepping back still lets buckets refill', () {
+      final burst = storm(20, const Duration(milliseconds: 1), (i) {
+        return logLine('line $i');
+      });
+      expect(burst, hasLength(15));
+      now = now.subtract(const Duration(minutes: 5));
+      expect(logLine('right after the step'), isNull);
+      advance(const Duration(seconds: 10));
+      final kept = storm(10, const Duration(milliseconds: 1), (i) {
+        return logLine('later $i');
+      });
+      // 0.5 tokens a second for 10 s, counted from the step, not from the
+      // pre-step stamps five minutes ahead.
+      expect(kept, hasLength(5));
+      expect(kept.first.data?[SentryBreadcrumbFilter.rateLimitedKey], 6);
+    });
+
+    test('a clock stepping back does not stretch the duplicate window', () {
+      expect(logLine('Found 4 device(s)'), isNotNull);
+      now = now.subtract(const Duration(minutes: 5));
+      expect(logLine('something else'), isNotNull);
+      advance(const Duration(seconds: 31));
+      expect(logLine('Found 4 device(s)'), isNotNull);
+    });
   });
 
   group('trims', () {

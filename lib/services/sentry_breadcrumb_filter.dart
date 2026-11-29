@@ -54,6 +54,9 @@ enum BreadcrumbOrigin { appLog, action, navigation }
 /// through `beforeBreadcrumb` again. Those already passed (or are native-only)
 /// and must not be collapsed against themselves, so a breadcrumb older than
 /// the newest one already seen passes untouched and leaves the state alone.
+/// Replays carry an empty [Hint]; a breadcrumb that carries
+/// [breadcrumbOriginHintKey] came from [AppBreadcrumbs] just now and is
+/// always filtered, even when a small clock step stamps it behind the newest.
 /// Native copies keep milliseconds and Dart stamps microseconds, so a copy
 /// sorts before its original. *Equal* stamps count as live: on a clock with
 /// coarse ticks (Windows) a storm shares one stamp and must still be
@@ -136,18 +139,20 @@ class SentryBreadcrumbFilter {
   Breadcrumb? filter(Breadcrumb? breadcrumb, Hint hint) {
     if (breadcrumb == null) return null;
     final now = _clock();
+    final origin = _originOf(hint);
 
     final newest = _newestSeen;
     if (newest != null && newest.isAfter(now.add(_clockStepTolerance))) {
-      _newestSeen = null;
-    } else if (newest != null && breadcrumb.timestamp.isBefore(newest)) {
+      _clockSteppedBack(now);
+      _newestSeen = breadcrumb.timestamp;
+    } else if (newest == null || !breadcrumb.timestamp.isBefore(newest)) {
+      _newestSeen = breadcrumb.timestamp;
+    } else if (origin == null) {
       return breadcrumb;
     }
-    _newestSeen = breadcrumb.timestamp;
 
     if (_isNoise(breadcrumb)) return null;
 
-    final origin = _originOf(hint);
     final deliberate = _isDeliberate(breadcrumb, origin);
     final priority = deliberate || _isAtLeastWarning(breadcrumb.level);
 
@@ -247,6 +252,20 @@ class SentryBreadcrumbFilter {
     return bucket;
   }
 
+  /// The wall clock stepped back: the bucket and duplicate-window stamps lie
+  /// in the future. Pull them back to [now] so buckets refill and windows
+  /// expire as time passes, instead of once the clock catches up again.
+  void _clockSteppedBack(DateTime now) {
+    _noiseBucket.rebase(now);
+    _priorityBucket.rebase(now);
+    for (final bucket in _categoryBuckets.values) {
+      bucket.rebase(now);
+    }
+    for (final run in _runs.values) {
+      if (run.passedAt.isAfter(now)) run.passedAt = now;
+    }
+  }
+
   void _trim(Breadcrumb breadcrumb) {
     final message = breadcrumb.message;
     if (message != null && message.length > maxTextLength) {
@@ -273,7 +292,7 @@ class SentryBreadcrumbFilter {
 class _Run {
   _Run(this.passedAt);
 
-  final DateTime passedAt;
+  DateTime passedAt;
   int suppressed = 0;
 }
 
@@ -298,4 +317,10 @@ class _TokenBucket {
   }
 
   void take() => _tokens -= 1;
+
+  /// Moves a refill stamp that lies after [now] back to it.
+  void rebase(DateTime now) {
+    final last = _refilledAt;
+    if (last != null && last.isAfter(now)) _refilledAt = now;
+  }
 }
