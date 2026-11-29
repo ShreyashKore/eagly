@@ -84,7 +84,16 @@ class LogController(super.session, {required LogTabSettings initialSettings})
     _pidPackageUpdatesSub = service.pidToPackageUpdates.listen(
       _learnRefreshedPidPackages,
     );
+    onCreated?.call(this);
   }
+
+  /// Called with every new controller. Null in the shipped app; trailer mode
+  /// (`lib/main_trailer.dart`) sets it to arrange filters and columns for a
+  /// shot without typing into the window.
+  static void Function(LogController controller)? onCreated;
+
+  /// Whether [dispose] has run.
+  bool get isDisposed => _disposed;
 
   /// Creates a controller pre-loaded with [entries] from a log file.
   /// Live capture, clear, and start/stop are disabled.
@@ -791,8 +800,7 @@ class LogController(super.session, {required LogTabSettings initialSettings})
   /// Applies a complete filter [configuration], updating the filter bar and
   /// the active filter. Interactive edits normally flow through the filter
   /// controllers; this is the single entry point for driving filters
-  /// programmatically (tests / external callers).
-  @visibleForTesting
+  /// programmatically (tests and trailer mode).
   void applyFilters(LogFilters configuration) {
     filter.updateState(configuration);
     _applyFilterConfig(configuration);

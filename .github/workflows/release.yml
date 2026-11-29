@@ -169,6 +169,21 @@ jobs:
             --targets="$TARGETS" \
             --artifact-name='eagly-{{build_name}}-{{platform}}{{#is_installer}}-setup{{/is_installer}}{{#ext}}.{{ext}}{{/ext}}'
 
+      # Trailer mode's stand-in devices (lib/trailer/, EAGLY-TRAILER-STAND-IN-SERVICE)
+      # must never ship. test/trailer_isolation_test.dart guards the imports;
+      # this checks what was actually built.
+      - name: Verify no trailer-mode code shipped
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          case "$PLATFORM" in
+            macos)   dirs=(build/macos/Build/Products/Release/*.app) ;;
+            linux)   dirs=(build/linux/*/release/bundle) ;;
+            windows) dirs=(build/windows/*/runner/Release) ;;
+          esac
+          bash scripts/check_no_trailer_code.sh "${dirs[@]}"
+
       # Sends the native and Dart debug files under build/ (dSYMs, PDBs, ELF) to
       # Sentry, so release crash and app-hang stacks resolve to functions
       # instead of <redacted>. Org and project come from the `sentry:` block in

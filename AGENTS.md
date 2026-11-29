@@ -12,6 +12,7 @@ This repo pins Flutter via **fvm** (`.fvmrc` → 3.47.7). Always prefix with `fv
 ```bash
 fvm flutter run -d macos        # run (also: windows / linux)
 fvm flutter run -d macos -a --record-mode   # product videos: 1920×1080 locked, centred window; stand-in serials/UDIDs (lib/utils/record_mode.dart)
+fvm flutter run -d macos -t lib/main_trailer.dart   # trailer mode: stand-in iPhone, emulators only (as "Pixel 7a"), own settings store, no Sentry
 fvm flutter test                # all tests
 fvm flutter test test/log_controller_test.dart
 fvm flutter analyze lib test    # lints (flutter_lints; clean except 1 known deprecation)
@@ -197,6 +198,14 @@ listens and turns connect/disconnect transitions into `onDeviceConnected()` /
   names devices by brand and model alone — no serial, no owner-given name — in tabs, titles and
   messages; a tab then adds its serial only when another would read the same
   (`DeviceTabStrip.ambiguousLabels`). Outside record mode labels are unchanged.
+- **Trailer mode** (`lib/main_trailer.dart`, fakes in `lib/trailer/`): for videos and
+  screenshots without real devices or anyone's details. It sets `ServiceOverrides`
+  (`services/service_overrides.dart`) to an invented iPhone (logs, crash reports), an adb that
+  lists emulators only, and a `SharedPreferences` prefix so everyday recent files and layouts
+  stay out. Nothing outside `lib/trailer/` may import it, and only `main_trailer.dart` may set
+  `ServiceOverrides`: `test/trailer_isolation_test.dart` enforces both, and the release workflow
+  runs `scripts/check_no_trailer_code.sh` on the built app. Fake data must stay invented;
+  `test/trailer_fixtures_test.dart` scans it for personal details.
 - **Device model names:** iOS `ProductType`s map through `utils/apple_device_mapping.dart`;
   Android `brand`/`ro.product.device`/`ro.product.model` map to a marketing name ("Galaxy
   S23", not `SM-S911B`) through Google Play's supported-devices CSV

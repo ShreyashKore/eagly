@@ -1,4 +1,5 @@
 import '../../data/ios_device_info.dart';
+import '../service_overrides.dart';
 import 'ios_backend.dart';
 import 'ios_device_domains.dart';
 import 'libimobiledevice_ios_device_service.dart';
@@ -47,6 +48,8 @@ abstract interface class IosDeviceService {
 }
 
 IosDeviceService createIosDeviceService() {
+  final override = ServiceOverrides.iosDeviceService;
+  if (override != null) return override();
   return useRustIosBackend
       ? RustIosDeviceService()
       : LibimobiledeviceIosDeviceService();

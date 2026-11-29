@@ -19,13 +19,24 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
-void main(List<String> args) async {
+void main(List<String> args) => runEagly(args);
+
+/// Starts the app. Shared with `lib/main_trailer.dart`, which installs its
+/// stand-in devices first and passes [reportErrors] false so a staged run
+/// never reaches Sentry. [onPreferencesReady] runs once preferences are loaded
+/// and before the first frame.
+Future<void> runEagly(
+  List<String> args, {
+  bool reportErrors = true,
+  Future<void> Function()? onPreferencesReady,
+}) async {
   WidgetsFlutterBinding.ensureInitialized();
   useBundledFonts();
   await initIosBackend();
   // Captures a hot restart left running; a no-op on a fresh launch.
   unawaited(IosScreenCapture.stopAll());
   await PreferencesService.init();
+  await onPreferencesReady?.call();
   await EaglyInfoService.init();
   final recordMode = RecordMode.isRequested(args);
   if (recordMode) {
@@ -35,7 +46,7 @@ void main(List<String> args) async {
   await _configureDesktopWindow(recordMode: recordMode);
   // Only release builds report. Debug runs on developer machines filled the
   // dashboard with JIT hangs and debug-only assertions, and spent the quota.
-  if (!kReleaseMode) {
+  if (!kReleaseMode || !reportErrors) {
     runApp(const MyApp());
     return;
   }
