@@ -1,5 +1,6 @@
-# Project-level configuration.
-cmake_minimum_required(VERSION 3.14)
+# Project-level configuration. 3.18 for list(SORT ... COMPARE NATURAL) in the
+# VC++ runtime bundling below; every supported Visual Studio ships newer.
+cmake_minimum_required(VERSION 3.18)
 project(eagly LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
@@ -8,7 +9,7 @@ set(BINARY_NAME "eagly")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
-cmake_policy(VERSION 3.14...3.25)
+cmake_policy(VERSION 3.18...3.25)
 
 # Define build configuration option.
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -172,19 +173,25 @@ endif()
 # .github/workflows/release.yml checks the installer and .msix contain them.
 if(MSVC)
   string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" _vc_arch)
-  if(DEFINED ENV{VCToolsRedistDir})
-    # Set inside a VS developer prompt; points at one Redist/MSVC/<ver> folder.
+  # Derived from the compiler, not VCToolsRedistDir: a developer prompt for an
+  # older Visual Studio sets that while the Visual Studio generator flutter
+  # uses picks the newest install, and its runtime would be older than ours.
+  # <VS>/VC/Tools/MSVC/<ver>/bin/Host<arch>/<arch>/cl.exe ->
+  # <VS>/VC/Redist/MSVC/<redist ver> (the two versions usually differ).
+  file(TO_CMAKE_PATH "${CMAKE_CXX_COMPILER}" _vc_compiler)
+  set(_vc_redist_root "")
+  if(_vc_compiler MATCHES "^(.*)/Tools/MSVC/[^/]+/bin/")
+    set(_vc_redist_root "${CMAKE_MATCH_1}/Redist/MSVC/14.*")
+  elseif(DEFINED ENV{VCToolsRedistDir})
+    # A compiler outside the VS layout: fall back to the developer prompt's.
     file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" _vc_redist_root)
     string(REGEX REPLACE "/+$" "" _vc_redist_root "${_vc_redist_root}")
-  else()
-    # flutter build runs cmake outside a developer prompt, so derive it from
-    # the compiler: <VS>/VC/Tools/MSVC/<ver>/bin/Host<arch>/<arch>/cl.exe ->
-    # <VS>/VC/Redist/MSVC/<redist ver> (the two versions usually differ).
-    string(REGEX REPLACE "/Tools/MSVC/[^/]+/bin/.*$" "" _vc_dir "${CMAKE_CXX_COMPILER}")
-    set(_vc_redist_root "${_vc_dir}/Redist/MSVC/14.*")
   endif()
-  file(GLOB _vc_crt_dirs LIST_DIRECTORIES true
-    "${_vc_redist_root}/${_vc_arch}/Microsoft.VC*.CRT")
+  set(_vc_crt_dirs "")
+  if(_vc_redist_root)
+    file(GLOB _vc_crt_dirs LIST_DIRECTORIES true
+      "${_vc_redist_root}/${_vc_arch}/Microsoft.VC*.CRT")
+  endif()
   set(VC_RUNTIME_DLLS "")
   if(_vc_crt_dirs)
     # Newest redist version first (the version is the first varying component).
@@ -199,6 +206,6 @@ if(MSVC)
       CONFIGURATIONS Profile;Release
       COMPONENT Runtime)
   else()
-    message(WARNING "VC++ runtime redist not found (looked in '${_vc_redist_root}/${_vc_arch}'); ${BINARY_NAME}.exe will depend on the system's msvcp140.dll and can crash on PCs with an old VC++ Redistributable. Install the 'MSVC v14x - VS C++ x64/x86 build tools' component, or set VCToolsRedistDir.")
+    message(WARNING "VC++ runtime redist not found (looked in '${_vc_redist_root}/${_vc_arch}'); ${BINARY_NAME}.exe will depend on the system's msvcp140.dll and can crash on PCs with an old VC++ Redistributable. Install the 'MSVC v14x - VS C++ x64/x86 build tools' component.")
   endif()
 endif()
