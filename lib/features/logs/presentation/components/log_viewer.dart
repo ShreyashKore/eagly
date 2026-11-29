@@ -186,6 +186,7 @@ class _LogViewerState extends State<LogViewer> {
 
   /// Ids ([LogEntry.id]) of the rows built right now, kept-alive ones too.
   final BuiltRowRegistry _builtRows = BuiltRowRegistry();
+  final RowIdIndex<LogEntry> _logIds = RowIdIndex((log) => log.id);
 
   TextStyle get _monoStyle => _applyFont(context.eaglyTheme.logBodyStyle);
 
@@ -1417,33 +1418,7 @@ class _LogViewerState extends State<LogViewer> {
   }
 
   /// Index of the entry with [id] in [LogViewer.logs], or null.
-  ///
-  /// Ids come from one increasing counter and lists keep buffer order, so
-  /// this is a binary search. An entry appended a little out of creation
-  /// order (a parser holding a multi-line entry while a status line goes
-  /// in) is still found by the scan around where the search ends.
-  int? _indexOfLogId(int id) {
-    final logs = widget.logs;
-    var low = 0;
-    var high = logs.length - 1;
-    while (low <= high) {
-      final mid = (low + high) >> 1;
-      final midId = logs[mid].id;
-      if (midId == id) return mid;
-      if (midId < id) {
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-    final end = math.min(logs.length, low + _idScanWindow);
-    for (var i = math.max(0, low - _idScanWindow); i < end; i++) {
-      if (logs[i].id == id) return i;
-    }
-    return null;
-  }
-
-  static const int _idScanWindow = 64;
+  int? _indexOfLogId(int id) => _logIds.indexOf(widget.logs, id);
 }
 
 class const _HorizontalRevealTarget({

@@ -232,6 +232,51 @@ void main() {
       expect(kept, hasLength(14));
     });
 
+    group('a copy with its original\'s stamp', () {
+      /// The native copy of [live], as LoadContextsIntegration rebuilds it.
+      Breadcrumb copyOf(Breadcrumb live) => Breadcrumb.fromJson(live.toJson());
+
+      Breadcrumb found() => Breadcrumb(
+        message: 'Found 4 device(s)',
+        category: 'AdbTool',
+        timestamp: now,
+      );
+
+      test('passes when the original was stamped on a whole millisecond', () {
+        filter = SentryBreadcrumbFilter(clock: () => now, nativeReplays: true);
+        final live = filter.filter(found(), hintFor(BreadcrumbOrigin.appLog));
+        expect(live, isNotNull);
+        advance(const Duration(milliseconds: 10));
+
+        final copy = copyOf(live!);
+        expect(copy.timestamp, live.timestamp);
+        for (var i = 0; i < 3; i++) {
+          expect(filter.filter(copy, Hint()), same(copy));
+        }
+        // ...and leaves the state alone: the live line is still collapsed.
+        expect(logLine('Found 4 device(s)'), isNull);
+      });
+
+      test('live crumbs sharing that stamp are still filtered', () {
+        filter = SentryBreadcrumbFilter(clock: () => now, nativeReplays: true);
+        // Hinted: never a copy, whatever the stamp.
+        final kept = storm(100, Duration.zero, (_) {
+          return logLine('Found 4 device(s)');
+        });
+        expect(kept, hasLength(1));
+        // Hint-free ones too, at the microsecond stamps these clocks give:
+        // only a whole millisecond can be a copy's stamp.
+        advance(const Duration(microseconds: 1));
+        expect(filter.filter(found()..message = 'other', Hint()), isNotNull);
+        expect(filter.filter(found()..message = 'other', Hint()), isNull);
+      });
+
+      test('is filtered where nothing is replayed', () {
+        final live = filter.filter(found(), hintFor(BreadcrumbOrigin.appLog));
+        expect(filter.filter(copyOf(live!), Hint()), isNull);
+      });
+    });
+
     test('a storm sharing one clock tick is still filtered', () {
       // Windows' clock ticks coarsely, so a burst can carry one timestamp.
       final kept = storm(100, Duration.zero, (_) {

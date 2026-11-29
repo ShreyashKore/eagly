@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:sentry_flutter/sentry_flutter.dart';
@@ -60,7 +61,10 @@ enum BreadcrumbOrigin { appLog, action, navigation }
 /// Native copies keep milliseconds and Dart stamps microseconds, so a copy
 /// sorts before its original. *Equal* stamps count as live: on a clock with
 /// coarse ticks (Windows) a storm shares one stamp and must still be
-/// filtered.
+/// filtered. The one exception is a breadcrumb stamped on a whole
+/// millisecond, whose copy keeps its stamp: with [nativeReplays] on (only
+/// where sentry_flutter replays, whose clocks tick in microseconds), a
+/// hint-free breadcrumb equal to one passed at the newest stamp is its copy.
 class SentryBreadcrumbFilter {
   SentryBreadcrumbFilter({
     DateTime Function()? clock,
@@ -74,10 +78,15 @@ class SentryBreadcrumbFilter {
     this.priorityBurst = 60,
     this.priorityPerSecond = 2,
     this.maxTextLength = 1024,
+    this.nativeReplays = false,
   }) : _clock = clock ?? _utcNow;
 
   /// The filter `main.dart` installs.
-  static final SentryBreadcrumbFilter instance = SentryBreadcrumbFilter();
+  static final SentryBreadcrumbFilter instance = SentryBreadcrumbFilter(
+    // sentry_flutter's LoadContextsIntegration runs on its method-channel
+    // backends only, not the C one on Windows and Linux.
+    nativeReplays: Platform.isMacOS || Platform.isIOS || Platform.isAndroid,
+  );
 
   /// Sentry `beforeBreadcrumb` callback.
   static Breadcrumb? beforeBreadcrumb(Breadcrumb? breadcrumb, Hint hint) =>
@@ -91,6 +100,7 @@ class SentryBreadcrumbFilter {
 
   static const int _maxTrackedKeys = 256;
   static const int _maxTrackedCategories = 128;
+  static const int _maxPassedAtNewest = 64;
 
   // A clock that steps back further than this resets the replay watermark,
   // so live breadcrumbs aren't all mistaken for replays.
@@ -120,6 +130,10 @@ class SentryBreadcrumbFilter {
   /// Longest message or string data value kept, in UTF-16 code units.
   final int maxTextLength;
 
+  /// Whether native copies are replayed through the filter (see the class
+  /// doc), so a copy with its original's stamp must be recognised.
+  final bool nativeReplays;
+
   final LinkedHashMap<String, _Run> _runs = LinkedHashMap<String, _Run>();
   final LinkedHashMap<String, _TokenBucket> _categoryBuckets =
       LinkedHashMap<String, _TokenBucket>();
@@ -134,6 +148,10 @@ class SentryBreadcrumbFilter {
   );
   DateTime? _newestSeen;
 
+  /// Replay keys of the breadcrumbs passed at [_newestSeen] on a whole
+  /// millisecond: the ones whose native copy comes back with an equal stamp.
+  final Set<String> _passedAtNewest = <String>{};
+
   /// Returns [breadcrumb] (possibly annotated or trimmed) to keep it, or
   /// `null` to drop it.
   Breadcrumb? filter(Breadcrumb? breadcrumb, Hint hint) {
@@ -141,12 +159,14 @@ class SentryBreadcrumbFilter {
     final now = _clock();
     final origin = _originOf(hint);
 
+    final stamp = breadcrumb.timestamp;
     final newest = _newestSeen;
     if (newest != null && newest.isAfter(now.add(_clockStepTolerance))) {
       _clockSteppedBack(now);
-      _newestSeen = breadcrumb.timestamp;
-    } else if (newest == null || !breadcrumb.timestamp.isBefore(newest)) {
-      _newestSeen = breadcrumb.timestamp;
+      _advanceNewest(stamp);
+    } else if (newest == null || !stamp.isBefore(newest)) {
+      if (origin == null && _isCopyOfNewest(breadcrumb)) return breadcrumb;
+      _advanceNewest(stamp);
     } else if (origin == null) {
       return breadcrumb;
     }
@@ -194,8 +214,48 @@ class SentryBreadcrumbFilter {
         if (rateLimited > 0) rateLimitedKey: rateLimited,
       };
     }
+    _notePassed(breadcrumb);
     return breadcrumb;
   }
+
+  // ── Replays ─────────────────────────────────────────────────────────────
+
+  void _advanceNewest(DateTime stamp) {
+    final newest = _newestSeen;
+    if (newest == null || !stamp.isAtSameMomentAs(newest)) {
+      _passedAtNewest.clear();
+    }
+    _newestSeen = stamp;
+  }
+
+  /// A native copy keeps milliseconds, so only a breadcrumb stamped on a
+  /// whole millisecond comes back with its original's stamp.
+  bool _isCopyOfNewest(Breadcrumb breadcrumb) {
+    final newest = _newestSeen;
+    return nativeReplays &&
+        newest != null &&
+        breadcrumb.timestamp.isAtSameMomentAs(newest) &&
+        breadcrumb.timestamp.microsecond == 0 &&
+        _passedAtNewest.contains(_replayKeyOf(breadcrumb));
+  }
+
+  void _notePassed(Breadcrumb breadcrumb) {
+    final newest = _newestSeen;
+    if (!nativeReplays ||
+        newest == null ||
+        breadcrumb.timestamp.microsecond != 0 ||
+        !breadcrumb.timestamp.isAtSameMomentAs(newest) ||
+        _passedAtNewest.length >= _maxPassedAtNewest) {
+      return;
+    }
+    _passedAtNewest.add(_replayKeyOf(breadcrumb));
+  }
+
+  /// What a native copy surely keeps of a passed breadcrumb. Not its type
+  /// or category, which sentry-cocoa may fill in when they are null; the
+  /// level defaults to info on both sides.
+  static String _replayKeyOf(Breadcrumb breadcrumb) =>
+      '${breadcrumb.level?.name}\u0000${breadcrumb.message}';
 
   // ── Classification ──────────────────────────────────────────────────────
 

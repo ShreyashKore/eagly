@@ -165,11 +165,13 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
   Future<List<Device>> getDevices({Duration maxAge = Duration.zero}) {
     final cached = _lastDevices;
     final cachedAt = _lastDevicesAt;
-    if (maxAge > Duration.zero &&
-        cached != null &&
-        cachedAt != null &&
-        clock().difference(cachedAt) <= maxAge) {
-      return Future.value(List.of(cached));
+    if (maxAge > Duration.zero && cached != null && cachedAt != null) {
+      final age = clock().difference(cachedAt);
+      // A negative age means the clock stepped back: the listing's real age
+      // is unknown, so it is not served.
+      if (age >= Duration.zero && age <= maxAge) {
+        return Future.value(List.of(cached));
+      }
     }
     return (_devicesInFlight ?? _startDeviceListing()).then(List.of);
   }

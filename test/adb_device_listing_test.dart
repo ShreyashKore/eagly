@@ -172,6 +172,16 @@ void main() {
       expect(adb.listCalls, 2, reason: 'older than maxAge, so re-read');
     });
 
+    test('a clock stepping back does not keep a listing fresh', () async {
+      var now = DateTime(2026, 11, 27, 5, 47, 23);
+      adb.clock = () => now;
+
+      await adb.getDevices();
+      now = now.subtract(const Duration(minutes: 5));
+      await adb.getDevices(maxAge: AdbTool.recentDeviceListAge);
+      expect(adb.listCalls, 2);
+    });
+
     test('a caller that passes no maxAge always gets a real read', () async {
       final now = DateTime(2026, 11, 27);
       adb.clock = () => now;

@@ -77,3 +77,70 @@ class _BuiltRowMarkerState extends State<BuiltRowMarker> {
   @override
   Widget build(BuildContext context) => widget.child;
 }
+
+/// Finds a row's index by its id in a list whose ids *mostly* ascend.
+///
+/// Ids come from one increasing counter and lists keep buffer order, so a
+/// binary search finds nearly every row. Not all: a parser can hold a
+/// multi-line entry while a status line goes in, and an imported log gets
+/// its restart markers after its lines exist, so a marker near the top can
+/// carry the largest id. When the search misses, an id → index map of the
+/// whole list answers exactly. It is built on the first miss and kept until
+/// the list changes — another list, or the same one grown, shrunk or with
+/// another first or last row, which is how an in-place append, eviction or
+/// refilter shows.
+class RowIdIndex<T> {
+  RowIdIndex(this._idOf);
+
+  final int Function(T row) _idOf;
+
+  List<T>? _list;
+  int _length = 0;
+  int? _firstId;
+  int? _lastId;
+  Map<int, int>? _indices;
+
+  /// Index of the row with [id] in [rows], or null.
+  int? indexOf(List<T> rows, int id) {
+    var low = 0;
+    var high = rows.length - 1;
+    while (low <= high) {
+      final mid = (low + high) >> 1;
+      final midId = _idOf(rows[mid]);
+      if (midId == id) return mid;
+      if (midId < id) {
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    final index = _indicesFor(rows)[id];
+    if (index != null && index < rows.length && _idOf(rows[index]) == id) {
+      return index;
+    }
+    // A change the staleness check can't see; rebuild once to be sure.
+    if (index != null) return _indicesFor(rows, rebuild: true)[id];
+    return null;
+  }
+
+  Map<int, int> _indicesFor(List<T> rows, {bool rebuild = false}) {
+    final firstId = rows.isEmpty ? null : _idOf(rows.first);
+    final lastId = rows.isEmpty ? null : _idOf(rows.last);
+    final cached = _indices;
+    if (!rebuild &&
+        cached != null &&
+        identical(_list, rows) &&
+        _length == rows.length &&
+        _firstId == firstId &&
+        _lastId == lastId) {
+      return cached;
+    }
+    _list = rows;
+    _length = rows.length;
+    _firstId = firstId;
+    _lastId = lastId;
+    return _indices = <int, int>{
+      for (var i = 0; i < rows.length; i++) _idOf(rows[i]): i,
+    };
+  }
+}
