@@ -21,11 +21,9 @@ comes bundled, iOS support is built in through a native Rust library, the downlo
 **under 60 MB**, and it stays light on memory.
 
 <p align="center">
-  <a href="https://youtu.be/J2qIVXgC3Fk">
-    <img src="https://img.youtube.com/vi/J2qIVXgC3Fk/maxresdefault.jpg" width="720" alt="Eagly demo video — viewing Android and iOS logs on Windows, Linux and macOS">
+  <a href="#download">
+    <img src="docs/screenshots/cover.webp" width="880" alt="Eagly showing an iPhone's Payments logs filtered by category, its crash reports beside them, and a mirrored Android phone whose Sign in tap shows up as a log line">
   </a>
-  <br>
-  <sub>▶️ <a href="https://youtu.be/J2qIVXgC3Fk"><b>Watch the demo on YouTube</b></a></sub>
 </p>
 
 **Jump to:** [Download](#download) · [What's new](#whats-new) · [Why Eagly?](#why-eagly) · [Features](#features) · [Screenshots](#screenshots) · [Usage](#usage) · [Build from Source](#building-from-source)
