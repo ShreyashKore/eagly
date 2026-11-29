@@ -3,6 +3,7 @@ import 'dart:io';
 import '../../features/crash_reports/data/crash_report.dart';
 import '../../features/app_log/app_logger.dart';
 import '../../utils/utils.dart';
+import '../service_overrides.dart';
 import 'ios_backend.dart';
 import 'libimobiledevice_ios_crash_report_service.dart';
 import 'rust_ios_crash_report_service.dart';
@@ -32,6 +33,8 @@ abstract interface class IosCrashReportService {
 }
 
 IosCrashReportService createIosCrashReportService() {
+  final override = ServiceOverrides.iosCrashReportService;
+  if (override != null) return override();
   return useRustIosBackend
       ? RustIosCrashReportService()
       : LibimobiledeviceIosCrashReportService();

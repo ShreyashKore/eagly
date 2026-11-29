@@ -1,5 +1,6 @@
 import '../../features/logs/data/models/log_entry.dart';
 import '../tools/tool_process_runner.dart';
+import '../service_overrides.dart';
 import 'ios_backend.dart';
 import 'libimobiledevice_ios_log_service.dart';
 import 'rust_ios_log_service.dart';
@@ -19,6 +20,8 @@ abstract interface class IosLogService {
 }
 
 IosLogService createIosLogService() {
+  final override = ServiceOverrides.iosLogService;
+  if (override != null) return override();
   return useRustIosBackend
       ? RustIosLogService()
       : LibimobiledeviceIosLogService();

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../services/ios/ios_wireless_service.dart';
+import '../../services/service_overrides.dart';
 
 /// Drives the iOS wireless (remote) pairing flow: advertise this computer as a
 /// pairable host, show the 6-digit setup code once a device connects, and
@@ -153,6 +154,8 @@ class IosWirelessPairingController extends ChangeNotifier {
       (await getApplicationSupportDirectory()).path;
 
   String _defaultHostName() {
+    final override = ServiceOverrides.hostName;
+    if (override != null) return override;
     try {
       final name = Platform.localHostname.trim();
       if (name.isNotEmpty) return name;

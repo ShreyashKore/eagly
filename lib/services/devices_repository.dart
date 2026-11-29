@@ -11,6 +11,7 @@ import '../features/app_log/app_logger.dart';
 import 'app_breadcrumbs.dart';
 import '../utils/android_device_mapping.dart';
 import '../utils/apple_device_mapping.dart';
+import 'service_overrides.dart';
 import 'tools/adb_tool.dart';
 import 'ios/apple_usb_probe.dart';
 import 'ios/ios_device_service.dart';
@@ -38,7 +39,7 @@ class DevicesRepository._({
   final Listenable? _androidMarketingNamesChanged,
 }) extends ChangeNotifier {
   this
-    : _adbTool = adbTool ?? AdbTool(),
+    : _adbTool = adbTool ?? ServiceOverrides.adbTool?.call() ?? AdbTool(),
       _iosDeviceService = iosDeviceService ?? createIosDeviceService() {
     _androidMarketingNamesChanged?.addListener(_onAndroidMarketingNamesChanged);
   }
