@@ -58,17 +58,18 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
     }
 
     final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (await _serverIsListening(port) &&
-        DateTime.now().isBefore(deadline)) {
+    while (await serverIsListening(port) && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
 
     _serverStartup = null;
-    // A listing taken from the old server says nothing about the new one.
+    // A listing taken from the old server says nothing about the new one,
+    // including one still running that would cache its result on return.
+    _serverGeneration++;
     _lastDevices = null;
     _lastDevicesAt = null;
     await ensureServerRunning();
-    final running = await _serverIsListening(port);
+    final running = await serverIsListening(port);
     if (running) logSuccess('Restarted the adb server');
     return running;
   }
@@ -76,7 +77,7 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
   Future<void> _startServer() async {
     final port = _serverPort;
 
-    if (await _serverIsListening(port)) return;
+    if (await serverIsListening(port)) return;
 
     try {
       // Detached so the server's stdio isn't tied to ours (avoiding the
@@ -95,7 +96,7 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
 
     final deadline = DateTime.now().add(const Duration(seconds: 15));
     while (DateTime.now().isBefore(deadline)) {
-      if (await _serverIsListening(port)) return;
+      if (await serverIsListening(port)) return;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
 
@@ -103,7 +104,10 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
     _serverStartup = null; // allow a retry on the next call
   }
 
-  Future<bool> _serverIsListening(int port) async {
+  /// Whether an adb server accepts connections on [port]. Tests override it
+  /// so a server running on the machine doesn't leak in.
+  @visibleForTesting
+  Future<bool> serverIsListening(int port) async {
     try {
       final socket = await Socket.connect(
         InternetAddress.loopbackIPv4,
@@ -133,6 +137,10 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
   /// The last successful listing, and when the read that produced it started.
   List<Device>? _lastDevices;
   DateTime? _lastDevicesAt;
+
+  /// Bumped by [restartServer], so a listing that began before a restart
+  /// does not cache what the old server said.
+  int _serverGeneration = 0;
 
   /// What the last "Found N device(s)" line described, so an unchanged list
   /// does not log again on every poll.
@@ -168,13 +176,16 @@ class AdbTool({super.executablePath}) extends ToolProcessRunner {
 
   Future<List<Device>> _startDeviceListing() {
     final startedAt = clock();
+    final generation = _serverGeneration;
     late final Future<List<Device>> listing;
     listing = () async {
       try {
         final devices = await _listDevices();
         if (devices == null) return const <Device>[];
-        _lastDevices = List.unmodifiable(devices);
-        _lastDevicesAt = startedAt;
+        if (generation == _serverGeneration) {
+          _lastDevices = List.unmodifiable(devices);
+          _lastDevicesAt = startedAt;
+        }
         return devices;
       } finally {
         if (identical(_devicesInFlight, listing)) _devicesInFlight = null;

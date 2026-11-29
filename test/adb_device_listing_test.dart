@@ -51,6 +51,9 @@ class _CountingAdbTool() extends AdbTool {
   Future<void> ensureServerRunning() async {}
 
   @override
+  Future<bool> serverIsListening(int port) async => false;
+
+  @override
   Future<ToolCommandResult> runText(List<String> arguments) async {
     if (arguments.length == 2 &&
         arguments[0] == 'devices' &&
@@ -177,6 +180,25 @@ void main() {
       adb.serials = const ['R58M1'];
       final fresh = await adb.getDevices();
 
+      expect(adb.listCalls, 2);
+      expect(fresh.map((device) => device.id), ['R58M1']);
+    });
+
+    test('a listing begun before a server restart is not cached', () async {
+      final now = DateTime(2026, 11, 27);
+      adb.clock = () => now;
+
+      adb.gate = Completer<void>();
+      final stale = adb.getDevices();
+      await adb.restartServer();
+      adb.gate!.complete();
+      adb.gate = null;
+      // Callers that joined the old read still get its answer...
+      expect(await stale, hasLength(4));
+
+      // ...but it does not stand in for the new server's list.
+      adb.serials = const ['R58M1'];
+      final fresh = await adb.getDevices(maxAge: AdbTool.recentDeviceListAge);
       expect(adb.listCalls, 2);
       expect(fresh.map((device) => device.id), ['R58M1']);
     });
