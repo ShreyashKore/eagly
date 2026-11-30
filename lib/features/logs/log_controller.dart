@@ -122,7 +122,10 @@ class LogController(super.session, {required LogTabSettings initialSettings})
   late final LogFilterController filter;
 
   LogBuffer<LogEntry> _logsBuffer;
-  final List<LogEntry> _pendingLogs = [];
+
+  /// Entries waiting for the next flush; never more than [maxPendingLogs].
+  /// A flush takes the list and starts a new one rather than copying it.
+  var _pendingLogs = <LogEntry>[];
   final StreamController<List<LogEntry>> _appended = StreamController.broadcast(
     sync: true,
   );
@@ -299,6 +302,10 @@ class LogController(super.session, {required LogTabSettings initialSettings})
   /// Null until the first flush.
   int? _receivedLineCount;
   bool get hasAnyCachedLogs => hasLogs || _pendingLogs.isNotEmpty;
+
+  /// How many entries are queued for the next flush.
+  @visibleForTesting
+  int get pendingLogCount => _pendingLogs.length;
   int get totalLogsMemoryBytes => _logsMemoryBytes + _pendingLogsMemoryBytes;
   TextSearchConfig get inlineSearch => _inlineSearch;
   TextSearchConfig get appliedInlineSearch => _appliedInlineSearch;
@@ -1542,7 +1549,8 @@ class LogController(super.session, {required LogTabSettings initialSettings})
   void _flushPendingLogs() {
     if (_disposed || _pendingLogs.isEmpty) return;
 
-    final pendingLogs = List<LogEntry>.of(_pendingLogs);
+    // The queue is replaced below, not cleared, so no copy is needed.
+    final pendingLogs = _pendingLogs;
     // Restart markers ride the queue but aren't device lines.
     final deviceLines = [
       for (final entry in pendingLogs)
@@ -1550,7 +1558,7 @@ class LogController(super.session, {required LogTabSettings initialSettings})
     ];
     _receivedLineCount = receivedLineCount + deviceLines.length;
     final pendingLogsMemoryBytes = _pendingLogsMemoryBytes;
-    _pendingLogs.clear();
+    _pendingLogs = <LogEntry>[];
     _pendingLogsMemoryBytes = 0;
     _syncLogBufferFilterIfDirty();
     _detectFrameworks(pendingLogs);
