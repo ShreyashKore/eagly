@@ -26,6 +26,12 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
       getBinaryUrl: AppUpdateService.getBinaryUrl,
       getDownloadFileLocation: AppUpdateService.getDownloadFileLocation,
       getChangelog: AppUpdateService.getChangelog,
+      // `updat` defaults this to true and launches the installer from
+      // `startUpdate()` the moment the download finishes, which opens the DMG
+      // while Eagly is still running. The installer is opened only by
+      // [AppUpdateService.quitAndOpenInstaller] once the user confirms the
+      // Restart pill and Eagly has quit, so keep every automatic path off.
+      openOnDownload: false,
       updateChipBuilder: _buildChip,
     );
   }
