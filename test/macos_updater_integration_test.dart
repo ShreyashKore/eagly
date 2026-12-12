@@ -42,17 +42,16 @@ void main() {
   Future<ProcessResult> runHelper({
     required String target,
     required File dmg,
+    required String logFile,
     String version = newVersion,
     String withBundleId = bundleId,
-    bool swapOnly = false,
-    bool admin = false,
     bool relaunch = false,
-    String? logFile,
     Map<String, String>? environment,
   }) {
     return Process.run('/bin/bash', [
       scriptPath,
-      if (!swapOnly) ...['--pid', '$deadPid'],
+      '--pid',
+      '$deadPid',
       '--dmg',
       dmg.path,
       '--target',
@@ -62,16 +61,14 @@ void main() {
       '--bundle-id',
       withBundleId,
       '--log',
-      logFile ?? _join(work.path, 'updater.log'),
+      logFile,
       if (!relaunch) '--no-relaunch',
       '--no-fallback-open',
-      if (swapOnly) '--swap-only',
-      if (admin) '--admin',
     ], environment: environment);
   }
 
-  String logTail() {
-    final log = File(_join(work.path, 'updater.log'));
+  String logTail(String logFile) {
+    final log = File(logFile);
     if (!log.existsSync()) return '(no updater log)';
     final lines = log.readAsLinesSync();
     return lines.skip(lines.length > 12 ? lines.length - 12 : 0).join('\n');
@@ -128,10 +125,15 @@ void main() {
         () async {
           final installDir = await freshInstall('0.0.1');
           final target = _join(installDir.path, 'Fake.app');
+          final logFile = _join(installDir.path, 'updater.log');
           final dmg = await freshGoodDmg('install');
 
-          final result = await runHelper(target: target, dmg: dmg);
-          expect(result.exitCode, 0, reason: logTail());
+          final result = await runHelper(
+            target: target,
+            dmg: dmg,
+            logFile: logFile,
+          );
+          expect(result.exitCode, 0, reason: logTail(logFile));
 
           expect(await _versionOf(target), newVersion);
           expect(
@@ -145,21 +147,26 @@ void main() {
           // The helper is done with the image: deleted and no longer mounted.
           expect(dmg.existsSync(), isFalse);
           expect(_isImageAttached(dmg.path), isFalse);
-          expect(logTail(), contains('the update to $newVersion finished'));
+          expect(
+            logTail(logFile),
+            contains('the update to $newVersion finished'),
+          );
         },
       );
 
       slowTest('refuses an app with a different bundle id', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
         final dmg = await freshGoodDmg('bundle-id');
 
         final result = await runHelper(
           target: target,
           dmg: dmg,
+          logFile: logFile,
           withBundleId: 'com.example.other',
         );
-        expect(result.exitCode, isNot(0), reason: logTail());
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         expect(await _versionOf(target), '0.0.1');
         expect(_leftoverNames(installDir), isEmpty);
@@ -170,14 +177,16 @@ void main() {
       slowTest('refuses an app with a different version', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
         final dmg = await freshGoodDmg('version');
 
         final result = await runHelper(
           target: target,
           dmg: dmg,
+          logFile: logFile,
           version: '9.9.9',
         );
-        expect(result.exitCode, isNot(0), reason: logTail());
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         expect(await _versionOf(target), '0.0.1');
         expect(_leftoverNames(installDir), isEmpty);
@@ -187,9 +196,14 @@ void main() {
       slowTest('refuses an app altered after it was signed', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
 
-        final result = await runHelper(target: target, dmg: tamperedDmg);
-        expect(result.exitCode, isNot(0), reason: logTail());
+        final result = await runHelper(
+          target: target,
+          dmg: tamperedDmg,
+          logFile: logFile,
+        );
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         expect(await _versionOf(target), '0.0.1');
         expect(_leftoverNames(installDir), isEmpty);
@@ -199,209 +213,24 @@ void main() {
       slowTest('refuses a truncated disk image', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
 
-        final result = await runHelper(target: target, dmg: truncatedDmg);
-        expect(result.exitCode, isNot(0), reason: logTail());
+        final result = await runHelper(
+          target: target,
+          dmg: truncatedDmg,
+          logFile: logFile,
+        );
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         expect(await _versionOf(target), '0.0.1');
         expect(_leftoverNames(installDir), isEmpty);
         expect(truncatedDmg.existsSync(), isTrue);
       });
 
-      slowTest(
-        'the privileged child (--swap-only) installs the update',
-        () async {
-          final installDir = await freshInstall('0.0.1');
-          final target = _join(installDir.path, 'Fake.app');
-          final dmg = await freshGoodDmg('swap-only');
-
-          final result = await runHelper(
-            target: target,
-            dmg: dmg,
-            swapOnly: true,
-          );
-          expect(result.exitCode, 0, reason: logTail());
-
-          expect(await _versionOf(target), newVersion);
-          expect(_leftoverNames(installDir), isEmpty);
-        },
-      );
-
-      slowTest('the privileged child logs to stdout, never to --log', () async {
-        final installDir = await freshInstall('0.0.1');
-        final target = _join(installDir.path, 'Fake.app');
-        final dmg = await freshGoodDmg('swap-only-log');
-        // A same-user process could symlink this; the root child must not
-        // append to it.
-        final logPath = _join(work.path, 'swap-only-must-not-exist.log');
-
-        final result = await runHelper(
-          target: target,
-          dmg: dmg,
-          swapOnly: true,
-          logFile: logPath,
-        );
-        expect(result.exitCode, 0, reason: logTail());
-
-        expect(await _versionOf(target), newVersion);
-        expect(File(logPath).existsSync(), isFalse);
-        expect(result.stdout, contains('[eagly-updater]'));
-        expect(result.stdout, contains('the swap finished'));
-      });
-
-      slowTest(
-        'admin mode quotes the paths and leaves the app when cancelled',
-        () async {
-          final installDir = await freshInstall('0.0.1');
-          final target = _join(installDir.path, 'Fake.app');
-          final dmg = await freshGoodDmg('admin');
-          final stubDir = await _directory(work, 'bin-cancel');
-          final recorded = _join(work.path, 'osascript.txt');
-          // Behaves like a user cancelling the password prompt.
-          await _writeStub(
-            stubDir,
-            'osascript',
-            '#!/bin/bash\n'
-                'printf "%s\\n" "\$@" >"\$EAGLY_OSASCRIPT_LOG"\n'
-                'exit 1\n',
-          );
-
-          final result = await runHelper(
-            target: target,
-            dmg: dmg,
-            admin: true,
-            environment: {
-              'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
-              'EAGLY_OSASCRIPT_LOG': recorded,
-            },
-          );
-          expect(result.exitCode, isNot(0), reason: logTail());
-
-          expect(await _versionOf(target), '0.0.1');
-          expect(_leftoverNames(installDir), isEmpty);
-
-          final script = File(recorded).readAsStringSync();
-          expect(script, contains('with administrator privileges'));
-          expect(script, contains('--swap-only'));
-          expect(script, contains('quoted form of "$target"'));
-          expect(script, contains('quoted form of "${dmg.path}"'));
-
-          // The parent logs the attempt; the child never wrote to --log.
-          final log = File(_join(work.path, 'updater.log')).readAsStringSync();
-          expect(log, contains('asking for administrator privileges'));
-          expect(log, isNot(contains('the privileged helper said:')));
-        },
-      );
-
-      slowTest(
-        'admin mode mounts once: the privileged child really installs',
-        () async {
-          final installDir = await freshInstall('0.0.1');
-          final target = _join(installDir.path, 'Fake.app');
-          final dmg = await freshGoodDmg('admin-run');
-          final stubDir = await _directory(work, 'bin-admin');
-          final recorded = _join(work.path, 'osascript.txt');
-          // Runs the generated AppleScript for real, minus the password prompt:
-          // the child then re-mounts the image the parent had to detach.
-          await _writeStub(
-            stubDir,
-            'osascript',
-            '#!/bin/bash\n'
-                'printf "%s\\n" "\$@" >"\$EAGLY_OSASCRIPT_LOG"\n'
-                'script=""\n'
-                'while [[ \$# -gt 0 ]]; do\n'
-                '  case "\$1" in\n'
-                '    -e) script="\$2"; shift 2 ;;\n'
-                '    *) shift ;;\n'
-                '  esac\n'
-                'done\n'
-                'exec /usr/bin/osascript -e '
-                '"\${script% with administrator privileges}"\n',
-          );
-
-          final result = await runHelper(
-            target: target,
-            dmg: dmg,
-            admin: true,
-            environment: {
-              'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
-              'EAGLY_OSASCRIPT_LOG': recorded,
-            },
-          );
-          expect(result.exitCode, 0, reason: logTail());
-
-          expect(await _versionOf(target), newVersion);
-          expect(
-            File(_join(target, 'Contents/Resources/marker.txt'))
-                .readAsStringSync()
-                .trim(),
-            'new',
-          );
-          expect(_leftoverNames(installDir), isEmpty);
-          expect(_isImageAttached(dmg.path), isFalse);
-          expect(dmg.existsSync(), isFalse);
-          expect(
-            File(recorded).readAsStringSync(),
-            contains('with administrator privileges'),
-          );
-
-          // The privileged child's stdout (it logs there instead of to --log)
-          // is appended to the parent's log.
-          final log = File(_join(work.path, 'updater.log')).readAsStringSync();
-          expect(log, contains('the privileged helper said:'));
-          expect(log, contains('the swap finished'));
-        },
-      );
-
-      slowTest('a root copy is handed back to the app\'s owner', () async {
-        final installDir = await freshInstall('0.0.1');
-        final target = _join(installDir.path, 'Fake.app');
-        final dmg = await freshGoodDmg('chown');
-        final stubDir = await _directory(work, 'bin-chown');
-        final chownRecord = _join(work.path, 'chown.txt');
-        final owner = _ownerOf(target);
-
-        // Pretend to be root so the script takes its chown path; the real
-        // `chown` stays untouched by recording the call instead.
-        await _writeStub(
-          stubDir,
-          'id',
-          '#!/bin/bash\n'
-              'if [[ "\${1:-}" == "-u" ]]; then echo 0; exit 0; fi\n'
-              'exec /usr/bin/id "\$@"\n',
-        );
-        await _writeStub(
-          stubDir,
-          'chown',
-          '#!/bin/bash\n'
-              'printf "%s\\n" "\$*" >"\$EAGLY_CHOWN_LOG"\n'
-              'exit 0\n',
-        );
-
-        final result = await runHelper(
-          target: target,
-          dmg: dmg,
-          environment: {
-            'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
-            'EAGLY_CHOWN_LOG': chownRecord,
-          },
-        );
-        expect(result.exitCode, 0, reason: logTail());
-
-        expect(await _versionOf(target), newVersion);
-        expect(_ownerOf(target), owner, reason: 'owner must survive the swap');
-        final chownCall = File(chownRecord).readAsStringSync().trim();
-        expect(
-          chownCall,
-          startsWith('-R $owner '),
-          reason: 'chown must get -R and the old app\'s owner',
-        );
-        expect(chownCall, contains('.eagly-update-'));
-      });
-
       slowTest('retries reopening the app once after the swap', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
         final dmg = await freshGoodDmg('relaunch');
         final stubDir = await _directory(work, 'bin-relaunch');
         final openCount = _join(work.path, 'open-count.txt');
@@ -422,22 +251,24 @@ void main() {
         final result = await runHelper(
           target: target,
           dmg: dmg,
+          logFile: logFile,
           relaunch: true,
           environment: {
             'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
             'EAGLY_OPEN_COUNT': openCount,
           },
         );
-        expect(result.exitCode, 0, reason: logTail());
+        expect(result.exitCode, 0, reason: logTail(logFile));
 
         expect(await _versionOf(target), newVersion);
         expect(File(openCount).readAsStringSync().trim(), '2');
-        expect(logTail(), isNot(contains('could not reopen')));
+        expect(logTail(logFile), isNot(contains('could not reopen')));
       });
 
       slowTest('puts the old app back when both renames fail', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
         final dmg = await freshGoodDmg('mv-retry');
         final stubDir = await _directory(work, 'bin-mv-retry');
         final mvCount = _join(work.path, 'mv-count.txt');
@@ -447,6 +278,7 @@ void main() {
         final result = await runHelper(
           target: target,
           dmg: dmg,
+          logFile: logFile,
           environment: {
             'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
             'EAGLY_TARGET_PATH': target,
@@ -454,7 +286,7 @@ void main() {
             'EAGLY_MV_FAILURES': '2',
           },
         );
-        expect(result.exitCode, isNot(0), reason: logTail());
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         // The swap and its inline rollback fail; the exit trap manages one
         // more attempt and that one works.
@@ -466,7 +298,7 @@ void main() {
           'old',
         );
         expect(_leftoverNames(installDir), isEmpty);
-        final log = File(_join(work.path, 'updater.log')).readAsStringSync();
+        final log = File(logFile).readAsStringSync();
         expect(log, contains('put the previous app back at $target'));
         expect(log, isNot(contains('could not put the previous app back')));
       });
@@ -474,6 +306,7 @@ void main() {
       slowTest('names the old copy when the recovery fails too', () async {
         final installDir = await freshInstall('0.0.1');
         final target = _join(installDir.path, 'Fake.app');
+        final logFile = _join(installDir.path, 'updater.log');
         final dmg = await freshGoodDmg('mv-stuck');
         final stubDir = await _directory(work, 'bin-mv-stuck');
         final mvCount = _join(work.path, 'mv-stuck-count.txt');
@@ -483,6 +316,7 @@ void main() {
         final result = await runHelper(
           target: target,
           dmg: dmg,
+          logFile: logFile,
           environment: {
             'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
             'EAGLY_TARGET_PATH': target,
@@ -490,7 +324,7 @@ void main() {
             'EAGLY_MV_FAILURES': '99',
           },
         );
-        expect(result.exitCode, isNot(0), reason: logTail());
+        expect(result.exitCode, isNot(0), reason: logTail(logFile));
 
         expect(
           FileSystemEntity.typeSync(target, followLinks: false),
@@ -501,7 +335,7 @@ void main() {
               .where((name) => name.startsWith('.eagly-old-')),
           isNotEmpty,
         );
-        final log = File(_join(work.path, 'updater.log')).readAsStringSync();
+        final log = File(logFile).readAsStringSync();
         expect(
           log,
           contains(
@@ -510,42 +344,6 @@ void main() {
             ),
           ),
         );
-      });
-
-      slowTest('a failed chown leaves the old app in place', () async {
-        final installDir = await freshInstall('0.0.1');
-        final target = _join(installDir.path, 'Fake.app');
-        final dmg = await freshGoodDmg('chown-failure');
-        final stubDir = await _directory(work, 'bin-chown-failure');
-
-        await _writeStub(
-          stubDir,
-          'id',
-          '#!/bin/bash\n'
-              'if [[ "\${1:-}" == "-u" ]]; then echo 0; exit 0; fi\n'
-              'exec /usr/bin/id "\$@"\n',
-        );
-        await _writeStub(stubDir, 'chown', '#!/bin/bash\nexit 1\n');
-
-        final result = await runHelper(
-          target: target,
-          dmg: dmg,
-          environment: {
-            'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
-          },
-        );
-        expect(result.exitCode, isNot(0), reason: logTail());
-
-        expect(await _versionOf(target), '0.0.1');
-        expect(
-          File(_join(target, 'Contents/Resources/marker.txt'))
-              .readAsStringSync()
-              .trim(),
-          'old',
-        );
-        expect(_leftoverNames(installDir), isEmpty);
-        expect(dmg.existsSync(), isTrue);
-        expect(_isImageAttached(dmg.path), isFalse);
       });
     },
   );
@@ -591,11 +389,6 @@ Future<void> _writeStub(
   final file = File(_join(directory.path, name));
   await file.writeAsString(contents);
   await Process.run('chmod', ['700', file.path]);
-}
-
-String _ownerOf(String path) {
-  final result = Process.runSync('/usr/bin/stat', ['-f', '%u:%g', path]);
-  return (result.stdout as String).trim();
 }
 
 String _join(String parent, String child) {

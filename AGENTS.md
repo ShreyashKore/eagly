@@ -212,8 +212,9 @@ listens and turns connect/disconnect transitions into `onDeviceConnected()` /
   validates the new app (bundle id, version, `codesign --verify --deep --strict`, and the Team ID
   when the old app has one), stages a verified copy next to the old bundle on the same volume,
   swaps with two renames behind a rollback, and reopens it. An app running translocated or from
-  `/Volumes` cannot be replaced, so it falls back to opening the DMG after quitting; a folder this
-  user may not write gets an `osascript` admin prompt that re-runs the script with `--swap-only`.
+  `/Volumes` cannot be replaced, and a folder this user may not write would need root, so both
+  fall back to opening the DMG after quitting — Eagly has no privileged helper (see
+  **plan/APP_UPDATES.md**).
   Every failure leaves the old bundle in place and opens the DMG for a manual update; the helper
   logs to `~/Library/Logs/Eagly/updater.log`. The script is exercised for real by
   `test/macos_updater_integration_test.dart` (ad-hoc-signed dummy app in a DMG built with

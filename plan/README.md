@@ -5,6 +5,9 @@ This folder holds plans, explorations and future work for things Eagly does not 
 `docs/` and the plan file is trimmed or deleted. A plan file that shares a name with a file in
 `docs/` continues it, and keeps its section numbers.
 
+- [APP_UPDATES.md](APP_UPDATES.md): what the updater doesn't do yet — admin
+  installs through a privileged helper, Developer ID signing, an appcast and
+  background installs.
 - [COMPANION_APP.md](COMPANION_APP.md): what an Eagly app on the phone could do and how much
   desktop code it could reuse. An exploration; nothing is decided.
 - [IOS_SCREEN_MIRROR.md](IOS_SCREEN_MIRROR.md): what the iPhone mirror doesn't do yet.

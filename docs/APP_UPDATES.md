@@ -73,15 +73,17 @@ The install mode follows from where Eagly runs:
 - translocated (`/AppTranslocation/`) or from `/Volumes` → **fallback**: open
   the DMG after quitting, as before;
 - the bundle's folder is writable by this user → **silent** in-place swap;
-- otherwise → **admin**: the helper asks for an administrator password.
+- a folder this user may not write → **fallback** too: replacing it needs root,
+  and Eagly has no privileged helper, so it opens the DMG after quitting instead
+  of escalating. See [plan/APP_UPDATES.md](../plan/APP_UPDATES.md).
 
 ### macOS helper
 
 `AppUpdateService.macosHelperScript` is a bash script kept as a Dart string (so
 it ships in the binary and is testable). It is written to a fresh `mktemp -d`
 (0700) folder, started detached with `/bin/bash <script> --pid … --dmg …
---target … --version … --bundle-id com.gyanoba.eagly --log …` (plus `--admin`
-or, for tests, `--no-relaunch` / `--no-fallback-open`), and it outlives Eagly.
+--target … --version … --bundle-id com.gyanoba.eagly --log …` (plus, for tests,
+`--no-relaunch` / `--no-fallback-open`), and it outlives Eagly.
 
 1. Wait for the pid to exit (poll `kill -0`, 0.1 s; give up after 60 s).
 2. Mount the DMG read-only at a `mktemp -d` mount point; an EXIT trap detaches
@@ -95,7 +97,6 @@ or, for tests, `--no-relaunch` / `--no-fallback-open`), and it outlives Eagly.
 6. Swap: `mv target → .eagly-old-…`, then `mv staged → target` (both renames). A
    failed second rename restores the old app; the exit trap retries a restore
    before detaching or removing anything. The old copy is deleted afterwards.
-   Running as root, the staged copy is handed back to the old app's owner.
 7. On success: delete the DMG and reopen the target (retrying once).
 8. On any failure: leave the old bundle in place, detach, clean up, and open the
    DMG so the user can still update by hand.
@@ -103,13 +104,6 @@ or, for tests, `--no-relaunch` / `--no-fallback-open`), and it outlives Eagly.
 If starting the helper fails (temp folder, script write, spawn), the service
 logs it and falls back to opening the installer after quitting. If that fallback
 also fails, the error propagates and Eagly does not quit.
-
-Admin mode re-runs the same script with `--swap-only` through
-`osascript … with administrator privileges`, quoting every argument with
-`quoted form of`. The privileged child mounts the image itself and logs to
-stdout, never to `--log`: a same-user process could symlink that path and get
-root appends, so the parent captures osascript's stdout and stderr and appends
-them to its own log.
 
 The helper appends to `~/Library/Logs/Eagly/updater.log`.
 
@@ -132,23 +126,15 @@ keeps user data out of the command line. On Linux it is `/bin/sh` with an
 - `test/macos_updater_integration_test.dart` (macOS only): builds an
   ad-hoc-signed dummy app in a DMG with `hdiutil` and runs the real helper —
   successful install and cleanup, refused bundle id / version / tampered /
-  truncated image, admin cancellation and a real privileged run, rollback, root
-  ownership, and that `--swap-only` logs to stdout instead of `--log`.
+  truncated image, rollback and reopening.
 
 ## Known limitations
 
-- **Admin path trust.** In admin mode the script lives in a user-owned 0700
-  temp folder and runs as root after the password prompt, so a same-user process
-  could tamper with it between the prompt and execution. The proper fix is a
-  privileged helper (SMAppService) and Developer ID signing so the update runs
-  from a signed, notarized bundle.
 - **Ad-hoc signing.** Release builds are ad-hoc signed, not notarized, so the
   Team ID check cannot bite yet; `codesign --verify` still proves bundle
   integrity, and authenticity rests on HTTPS to GitHub plus the API digest.
 
-## Out of scope (future work)
+## Future work
 
-- Developer ID signing / notarization (would enable the Team ID check for real).
-- EdDSA-signed appcast (Sparkle-style). The GitHub digest over HTTPS covers
-  corruption; it does not protect against a compromised GitHub account.
-- Delta updates, background auto-install without the user pressing Restart.
+Updates that need root, Developer ID signing, an appcast and background
+installs are planned in [plan/APP_UPDATES.md](../plan/APP_UPDATES.md).

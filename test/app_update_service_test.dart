@@ -345,6 +345,27 @@ void main() {
         UpdateInstallMode.silent,
       );
     }, skip: Platform.isWindows ? 'installModeFor uses /bin/sh' : false);
+
+    test('a folder this user cannot write falls back to the DMG', () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'eagly-install-mode-readonly',
+      );
+      addTearDown(() async {
+        await Process.run('chmod', ['700', temp.path]);
+        await temp.delete(recursive: true);
+      });
+      // `test -w` is always true for root, so the mode cannot be set up there.
+      if (Process.runSync('id', ['-u']).stdout.toString().trim() == '0') {
+        return;
+      }
+      await Process.run('chmod', ['500', temp.path]);
+      expect(
+        AppUpdateService.installModeFor(
+          '${temp.path}${Platform.pathSeparator}Eagly.app',
+        ),
+        UpdateInstallMode.fallback,
+      );
+    }, skip: Platform.isWindows ? 'installModeFor uses /bin/sh' : false);
   });
 
   group(
@@ -365,6 +386,9 @@ void main() {
         final script = AppUpdateService.macosHelperScript;
         expect(script, contains('set -euo pipefail'));
         expect(script, contains('trap cleanup EXIT'));
+        // No privileged path: the script never asks for root.
+        expect(script, isNot(contains('osascript')));
+        expect(script, isNot(contains('--swap-only')));
         // The old app is moved aside only after the new one was validated.
         expect(
           script.indexOf('validate_app "\$SOURCE_APP"'),

@@ -23,11 +23,9 @@ enum UpdateInstallMode {
   /// The app's folder is writable by this user: the helper swaps in place.
   silent,
 
-  /// The app's folder needs root: the helper asks for an admin password.
-  admin,
-
-  /// The running bundle cannot be replaced (read-only volume, translocation):
-  /// open the DMG after quitting, as before.
+  /// The running bundle cannot be replaced by this user (read-only volume,
+  /// translocation, a folder that needs root): open the DMG after quitting,
+  /// as before.
   fallback,
 }
 
@@ -517,7 +515,10 @@ class const AppUpdateService._() {
   ///
   /// A quarantined app runs translocated from a random read-only folder, and an
   /// app opened straight from the DMG runs off `/Volumes`: neither can be
-  /// renamed, so both keep the old "open the installer after quitting" path.
+  /// renamed. A bundle in a folder this user can't write needs root, and Eagly
+  /// has no privileged helper — running a user-writable script as root is not
+  /// acceptable — so all of those keep the "open the installer after quitting"
+  /// path.
   @visibleForTesting
   static UpdateInstallMode installModeFor(String bundlePath) {
     final path = bundlePath.replaceAll('\\', '/');
@@ -525,7 +526,7 @@ class const AppUpdateService._() {
     if (path.contains('/AppTranslocation/')) return UpdateInstallMode.fallback;
     return _isWritable(File(bundlePath).parent.path)
         ? UpdateInstallMode.silent
-        : UpdateInstallMode.admin;
+        : UpdateInstallMode.fallback;
   }
 
   /// `test -w` rather than the mode bits: it resolves groups and ACLs the way
@@ -613,12 +614,7 @@ class const AppUpdateService._() {
     }
 
     try {
-      await _startMacHelper(
-        dmg: dmg,
-        target: bundlePath,
-        version: version,
-        mode: mode,
-      );
+      await _startMacHelper(dmg: dmg, target: bundlePath, version: version);
     } on Object catch (error) {
       // The temp folder, the script write or the spawn failed. Let the user
       // finish by hand after Eagly quits; if that fails too the error
@@ -637,7 +633,6 @@ class const AppUpdateService._() {
     required File dmg,
     required String target,
     required String version,
-    required UpdateInstallMode mode,
   }) async {
     // `createTemp` is `mkdtemp`, i.e. a 0700 folder.
     final directory = await Directory.systemTemp.createTemp('eagly-updater');
@@ -659,11 +654,10 @@ class const AppUpdateService._() {
       macosBundleId,
       '--log',
       await _updaterLogPath(),
-      if (mode == UpdateInstallMode.admin) '--admin',
     ];
 
     _log.info(
-      'Starting the macOS updater for v$version (${mode.name})',
+      'Starting the macOS updater for v$version',
       detail: 'target: $target',
     );
     await Process.start(
@@ -710,8 +704,6 @@ VERSION=""
 BUNDLE_ID=""
 RELAUNCH=1
 FALLBACK_OPEN=1
-ADMIN=0
-SWAP_ONLY=0
 
 MOUNT_DIR=""
 STAGING_DIR=""
@@ -723,13 +715,6 @@ SWAPPED=0
 log() {
   local message
   message="$(date '+%Y-%m-%d %H:%M:%S') [eagly-updater] $*"
-  # The --swap-only child runs as root with arguments a same-user process could
-  # have planted, so it must not append to a path that process may have made a
-  # symlink. It prints to stdout instead, and the parent adds that to its log.
-  if [[ "$SWAP_ONLY" -eq 1 ]]; then
-    printf '%s\n' "$message"
-    return 0
-  fi
   printf '%s\n' "$message" >>"$LOG_FILE" 2>/dev/null || true
 }
 
@@ -751,9 +736,8 @@ prepare_log_file() {
 }
 
 # `hdiutil detach` can fail for a moment while the image's buffers flush; retry
-# once. Returns non-zero when the image is still attached, which only matters
-# before the admin path re-mounts it — everywhere else a still-mounted image is
-# not a reason to leave the user without an app.
+# once. A still-mounted image is not a reason to leave the user without an app,
+# so callers treat a failure as a warning.
 detach_image() {
   if [[ "$MOUNTED" -eq 1 && -n "$MOUNT_DIR" ]]; then
     log "detaching $MOUNT_DIR"
@@ -798,7 +782,7 @@ cleanup() {
   if [[ "$status" -ne 0 ]]; then
     if [[ "$SWAPPED" -eq 1 ]]; then
       log "the update failed after the swap; reopening $TARGET"
-      if [[ "$RELAUNCH" -eq 1 && "$SWAP_ONLY" -eq 0 && -d "$TARGET" ]]; then
+      if [[ "$RELAUNCH" -eq 1 && -d "$TARGET" ]]; then
         open "$TARGET" >/dev/null 2>&1 || true
       fi
     else
@@ -807,7 +791,7 @@ cleanup() {
       else
         log "the update failed; there is no app at $TARGET"
       fi
-      if [[ "$FALLBACK_OPEN" -eq 1 && "$SWAP_ONLY" -eq 0 && -f "$DMG" ]]; then
+      if [[ "$FALLBACK_OPEN" -eq 1 && -f "$DMG" ]]; then
         log "opening $DMG so the update can be finished by hand"
         open "$DMG" >/dev/null 2>&1 || true
       fi
@@ -865,14 +849,6 @@ while [[ $# -gt 0 ]]; do
       FALLBACK_OPEN=0
       shift
       ;;
-    --admin)
-      ADMIN=1
-      shift
-      ;;
-    --swap-only)
-      SWAP_ONLY=1
-      shift
-      ;;
     *)
       printf 'eagly-updater: unknown argument %s\n' "$1" >&2
       exit 2
@@ -880,12 +856,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# The privileged child ignores --log (see log()) and never writes to it.
-if [[ "$SWAP_ONLY" -eq 1 ]]; then
-  LOG_FILE="/dev/null"
-else
-  prepare_log_file
-fi
+prepare_log_file
 log "started with: $START_ARGS"
 
 [[ -n "$DMG" ]] || fail "--dmg is required"
@@ -894,9 +865,7 @@ log "started with: $START_ARGS"
 [[ -n "$BUNDLE_ID" ]] || fail "--bundle-id is required"
 [[ -f "$DMG" ]] || fail "the disk image was not found at $DMG"
 [[ -d "$TARGET" ]] || fail "the app to replace was not found at $TARGET"
-if [[ "$SWAP_ONLY" -eq 0 ]]; then
-  [[ -n "$PID" ]] || fail "--pid is required"
-fi
+[[ -n "$PID" ]] || fail "--pid is required"
 
 # Reads one key out of an app's Info.plist. A missing key (or an unreadable
 # plist) prints nothing.
@@ -990,7 +959,7 @@ validate_app() {
 
 stage_and_swap() {
   local app="$1"
-  local parent staging staged old owner
+  local parent staging staged old
   parent="$(dirname "$TARGET")"
   [[ -d "$parent" ]] || fail "the folder $parent does not exist"
 
@@ -1011,17 +980,6 @@ stage_and_swap() {
     fail "the staged copy failed signature verification"
   fi
   log "staged a verified copy at $staged"
-
-  # The admin path copies as root; without this the installed app would be
-  # owned by root and every later update — or deleting it — would need admin
-  # again. Read the owner from the app being replaced, before the swap.
-  if [[ "$(id -u)" -eq 0 ]]; then
-    owner="$(stat -f '%u:%g' "$TARGET")" ||
-      fail "could not read the owner of $TARGET"
-    chown -R "$owner" "$staged" ||
-      fail "could not give the staged copy to $owner"
-    log "handed the staged copy to $owner"
-  fi
 
   old="$parent/.eagly-old-$$-$RANDOM"
   if [[ -e "$old" ]]; then
@@ -1046,79 +1004,12 @@ stage_and_swap() {
   rm -rf -- "$old" || log "WARNING: could not remove the old copy at $old"
 }
 
-# AppleScript double-quoted string literal.
-applescript_literal() {
-  local value="${1//\\/\\\\}"
-  value="${value//\"/\\\"}"
-  printf '"%s"' "$value"
-}
-
-# The bundle's folder needs root: re-run this same script (same arguments) with
-# --swap-only through `do shell script ... with administrator privileges`.
-run_admin_swap() {
-  local apple_expr argument output status
-  # The privileged child mounts the image itself, and a second attach of an
-  # image that is still mounted here fails with "Resource busy". Nothing below
-  # needs the mount: the child re-validates from its own.
-  detach_image ||
-    fail "could not detach the disk image before asking for privileges"
-  log "asking for administrator privileges to replace $TARGET"
-  apple_expr='"/bin/bash"'
-  for argument in "$0" "--swap-only" \
-    "--dmg" "$DMG" \
-    "--target" "$TARGET" \
-    "--version" "$VERSION" \
-    "--bundle-id" "$BUNDLE_ID" \
-    "--log" "$LOG_FILE"; do
-    apple_expr="$apple_expr & \" \" & quoted form of $(applescript_literal "$argument")"
-  done
-
-  status=0
-  output="$(osascript -e "do shell script $apple_expr with administrator privileges" 2>&1)" ||
-    status=$?
-  # The child runs with --swap-only and logs to stdout; osascript hands that
-  # back as its own output, so it ends up in this log after all.
-  if [[ -n "$output" ]]; then
-    log "the privileged helper said: $output"
-  fi
-
-  if [[ "$status" -eq 0 ]]; then
-    if [[ "$(plist_value CFBundleShortVersionString "$TARGET")" == "$VERSION" ]]; then
-      SWAPPED=1
-      log "the privileged helper installed the update"
-      return 0
-    fi
-    fail "the privileged helper finished but the app was not replaced"
-  fi
-
-  # A failed osascript is usually the user cancelling the password prompt. The
-  # swap may still have happened, so check before declaring defeat.
-  if [[ "$(plist_value CFBundleShortVersionString "$TARGET")" == "$VERSION" ]]; then
-    SWAPPED=1
-    log "the privileged helper reported a failure but the app was replaced"
-    return 0
-  fi
-  fail "the privileged helper did not finish (cancelled or failed)"
-}
-
-if [[ "$SWAP_ONLY" -eq 0 ]]; then
-  wait_for_exit
-fi
+wait_for_exit
 
 mount_image
 find_app_in_image
 validate_app "$SOURCE_APP"
-
-if [[ "$ADMIN" -eq 1 && "$SWAP_ONLY" -eq 0 ]]; then
-  run_admin_swap
-else
-  stage_and_swap "$SOURCE_APP"
-fi
-
-if [[ "$SWAP_ONLY" -eq 1 ]]; then
-  log "the swap finished"
-  exit 0
-fi
+stage_and_swap "$SOURCE_APP"
 
 detach_image || log "WARNING: could not detach the disk image before quitting"
 rm -f -- "$DMG" || log "WARNING: could not delete $DMG"
