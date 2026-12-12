@@ -88,12 +88,13 @@ void main() {
       const sessionId = 'device-integrity-check';
       // The same wiring as RustIosLogService, with the records teed off.
       final stream = parseLogRecords(
-        rust.startIosSyslog(udid: _iosUdid!, sessionId: sessionId).map((
-          record,
-        ) {
-          records.add(record);
-          return record;
-        }),
+        rust
+            .startIosSyslog(udid: _iosUdid!, sessionId: sessionId)
+            .expand((batch) => batch)
+            .map((record) {
+              records.add(record);
+              return record;
+            }),
         IosSyslogParser(),
       );
       final live = await _collect(

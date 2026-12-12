@@ -34,11 +34,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Map<String, String> dco_decode_Map_String_String_None(dynamic raw);
 
   @protected
-  RustStreamSink<String> dco_decode_StreamSink_String_Sse(dynamic raw);
-
-  @protected
   RustStreamSink<IosWirelessPairEvent>
   dco_decode_StreamSink_ios_wireless_pair_event_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<List<String>> dco_decode_StreamSink_list_String_Sse(
+    dynamic raw,
+  );
 
   @protected
   RustStreamSink<Uint8List> dco_decode_StreamSink_list_prim_u_8_strict_Sse(
@@ -165,13 +167,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RustStreamSink<String> sse_decode_StreamSink_String_Sse(
+  RustStreamSink<IosWirelessPairEvent>
+  sse_decode_StreamSink_ios_wireless_pair_event_Sse(
     SseDeserializer deserializer,
   );
 
   @protected
-  RustStreamSink<IosWirelessPairEvent>
-  sse_decode_StreamSink_ios_wireless_pair_event_Sse(
+  RustStreamSink<List<String>> sse_decode_StreamSink_list_String_Sse(
     SseDeserializer deserializer,
   );
 
@@ -318,14 +320,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_StreamSink_String_Sse(
-    RustStreamSink<String> self,
+  void sse_encode_StreamSink_ios_wireless_pair_event_Sse(
+    RustStreamSink<IosWirelessPairEvent> self,
     SseSerializer serializer,
   );
 
   @protected
-  void sse_encode_StreamSink_ios_wireless_pair_event_Sse(
-    RustStreamSink<IosWirelessPairEvent> self,
+  void sse_encode_StreamSink_list_String_Sse(
+    RustStreamSink<List<String>> self,
     SseSerializer serializer,
   );
 

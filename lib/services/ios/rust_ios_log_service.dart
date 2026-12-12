@@ -56,7 +56,12 @@ class RustIosLogService implements IosLogService {
         _logger.info('Starting iOS syslog stream for $processName');
         subscription =
             parseLogRecords(
-              rust.startIosSyslog(udid: deviceId, sessionId: sessionId),
+              // Rust sends records in batches, in order: one bridge message
+              // per record kept the main thread busy enough to hang the app
+              // on a busy iPhone (Sentry FLUTTER-AR).
+              rust
+                  .startIosSyslog(udid: deviceId, sessionId: sessionId)
+                  .expand((records) => records),
               IosSyslogParser(),
             ).listen(
               controller.add,

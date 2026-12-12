@@ -18,16 +18,20 @@ import '../../../../utils/timestamp_utils.dart';
 class IosSyslogParser({DateTime Function()? now}) implements LogLineParser {
   this : _now = now ?? DateTime.now;
 
-  static final RegExp _metaEscapePattern = RegExp(r'\\M(?:-|\^|.)');
-
   /// Status lines `idevicesyslog` prints itself — `[connected:<udid>]` when it
   /// attaches and `[disconnected:<udid>]` if the device drops mid-stream.
   static final RegExp _toolStatusPattern = RegExp(
     r'^\[(?:dis)?connected:[^\]]*\]$',
   );
 
+  /// Groups: 1 the timestamp to the second, 2 its fraction, 3 the process
+  /// label, 4 pid, 5 tid (Rust relay only), 6 level, 7 the message.
   static final RegExp _headerPattern = RegExp(
-    r'^([A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d(?:\.\d+)?)\s+(.+?)\[(\d+)(?::(\d+))?\]\s+<([^>]+)>:\s?(.*)$',
+    r'^([A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d)(?:\.(\d+))?\s+(.+?)\[(\d+)(?::(\d+))?\]\s+<([^>]+)>:\s?(.*)$',
+  );
+
+  static final RegExp _secondsPattern = RegExp(
+    r'^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d\d):(\d\d):(\d\d)$',
   );
 
   static const Map<String, int> _monthNumbers = {
@@ -48,6 +52,13 @@ class IosSyslogParser({DateTime Function()? now}) implements LogLineParser {
   final DateTime Function() _now;
   _IosSyslogEntryBuilder? _currentEntry;
 
+  /// The last header's time to the second, as read and as normalised. A busy
+  /// device logs thousands of entries a second, all sharing it, and
+  /// normalising goes through a local [DateTime] — too slow to repeat for
+  /// each (Sentry FLUTTER-AR).
+  String? _lastRawSeconds;
+  String? _lastNormalizedSeconds;
+
   /// The header of the entry [flush] last handed over, for continuation lines
   /// that turn up after it. Cleared by the next header.
   _IosSyslogEntryBuilder? _flushedHeader;
@@ -56,7 +67,7 @@ class IosSyslogParser({DateTime Function()? now}) implements LogLineParser {
   List<LogEntry> addLine(String line) {
     // Not a device line: it ends the entry before it rather than being taken
     // as one of its continuation lines, and is dropped.
-    if (_toolStatusPattern.hasMatch(line)) {
+    if (line.startsWith('[') && _toolStatusPattern.hasMatch(line)) {
       final previousEntry = _currentEntry?.build();
       _currentEntry = null;
       _flushedHeader = null;
@@ -64,10 +75,7 @@ class IosSyslogParser({DateTime Function()? now}) implements LogLineParser {
     }
 
     final normalizedLine = _decodeMetaEscapes(line);
-    final parsedHeader = _IosSyslogEntryBuilder.tryParse(
-      normalizedLine,
-      now: _now,
-    );
+    final parsedHeader = _tryParseHeader(normalizedLine);
     if (parsedHeader != null) {
       final previousEntry = _currentEntry?.build();
       _currentEntry = parsedHeader;
@@ -96,55 +104,65 @@ class IosSyslogParser({DateTime Function()? now}) implements LogLineParser {
     return entry.build();
   }
 
-  static String? normalizeTimestamp(
-    String rawTimestamp, {
-    DateTime Function()? now,
-  }) {
-    final match = RegExp(
-      r'^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d\d):(\d\d):(\d\d)(?:\.(\d+))?$',
-    ).firstMatch(rawTimestamp.trim());
-    if (match == null) {
-      return null;
-    }
+  _IosSyslogEntryBuilder? _tryParseHeader(String line) {
+    final match = _headerPattern.firstMatch(line);
+    if (match == null) return null;
 
+    final timestamp = _normalizeTimestamp(match.group(1)!, match.group(2));
+    if (timestamp == null) return null;
+
+    return _IosSyslogEntryBuilder(
+      timestamp: timestamp,
+      processLabel: match.group(3)!.trim(),
+      pid: match.group(4)!,
+      // idevicesyslog prints no thread ID: '0' marks it missing.
+      tid: match.group(5) ?? '0',
+      level: LogLevel.normalizeIosStoredLevel(match.group(6)!),
+      message: match.group(7) ?? '',
+    );
+  }
+
+  /// `Nov 15 14:03:07` + `250117` → `2026-11-15 14:03:07.250`, in the current
+  /// year; null for a month that isn't one.
+  String? _normalizeTimestamp(String rawSeconds, String? fraction) {
+    if (rawSeconds != _lastRawSeconds) {
+      _lastRawSeconds = rawSeconds;
+      _lastNormalizedSeconds = _normalizeSeconds(rawSeconds);
+    }
+    final seconds = _lastNormalizedSeconds;
+    if (seconds == null) return null;
+    // The first three digits are the milliseconds; the rest is dropped.
+    final millis = switch (fraction?.length ?? 0) {
+      0 => '000',
+      < 3 => fraction!.padRight(3, '0'),
+      3 => fraction!,
+      _ => fraction!.substring(0, 3),
+    };
+    return '$seconds.$millis';
+  }
+
+  /// Through a local [DateTime], which normalises what a calendar can't hold,
+  /// such as a time in a DST gap.
+  String? _normalizeSeconds(String rawSeconds) {
+    final match = _secondsPattern.firstMatch(rawSeconds);
+    if (match == null) return null;
     final month = _monthNumbers[match.group(1)!];
-    if (month == null) {
-      return null;
-    }
+    if (month == null) return null;
 
-    final currentTime = (now ?? DateTime.now)();
-
-    try {
-      final day = int.parse(match.group(2)!);
-      final hour = int.parse(match.group(3)!);
-      final minute = int.parse(match.group(4)!);
-      final second = int.parse(match.group(5)!);
-      final fractionalPart = match.group(6) ?? '';
-      final paddedFraction = fractionalPart.padRight(6, '0');
-      final microseconds = paddedFraction.isEmpty
-          ? 0
-          : int.parse(paddedFraction.substring(0, 6));
-
-      final timestamp = DateTime(
-        currentTime.year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        microseconds ~/ 1000,
-        microseconds % 1000,
-      );
-
-      return formatDateTime(timestamp);
-    } catch (_) {
-      return null;
-    }
+    final timestamp = DateTime(
+      _now().year,
+      month,
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+      int.parse(match.group(4)!),
+      int.parse(match.group(5)!),
+    );
+    return formatDateTime(timestamp, precision: TimePrecision.second);
   }
 
   /// Temporary workaround to decode special characters
   static String _decodeMetaEscapes(String line) {
-    if (!_metaEscapePattern.hasMatch(line)) {
+    if (!line.contains(r'\M')) {
       return line;
     }
 
@@ -240,37 +258,6 @@ class _IosSyslogEntryBuilder {
   final bool isResumed;
   var _hasContinuation = false;
 
-  static _IosSyslogEntryBuilder? tryParse(
-    String line, {
-    required DateTime Function() now,
-  }) {
-    final match = IosSyslogParser._headerPattern.firstMatch(line);
-    if (match == null) {
-      return null;
-    }
-
-    final normalizedTimestamp = IosSyslogParser.normalizeTimestamp(
-      match.group(1)!,
-      now: now,
-    );
-    if (normalizedTimestamp == null) {
-      return null;
-    }
-
-    return _IosSyslogEntryBuilder(
-      timestamp: normalizedTimestamp,
-      processLabel: match.group(2)!.trim(),
-      pid: match.group(3)!,
-      // idevicesyslog prints no thread ID: '0' marks it missing.
-      tid: match.group(4) ?? '0',
-      level: _mapLevel(match.group(5)!),
-      message: match.group(6) ?? '',
-    );
-  }
-
-  static String _mapLevel(String rawLevel) =>
-      LogLevel.normalizeIosStoredLevel(rawLevel);
-
   _IosSyslogEntryBuilder resumed() => _IosSyslogEntryBuilder._resumed(this);
 
   void appendContinuation(String line) {
@@ -309,8 +296,10 @@ class _IosSyslogEntryBuilder {
 
   // Returns the text inside the last (...) group of rawLabel, which iOS uses
   // as the subsystem/category (e.g. "CoreFoundation", "RunningBoard").
+  static final RegExp _categoryPattern = RegExp(r'\(([^)]+)\)\s*$');
+
   String? _extractCategory(String rawLabel) {
-    final match = RegExp(r'\(([^)]+)\)\s*$').firstMatch(rawLabel.trim());
+    final match = _categoryPattern.firstMatch(rawLabel.trim());
     return match?.group(1);
   }
 

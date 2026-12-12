@@ -23,8 +23,10 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio_util::sync::CancellationToken;
 
 use crate::frb_generated::StreamSink;
@@ -482,15 +484,20 @@ static SYSLOG_SESSIONS: LazyLock<Mutex<HashMap<String, CancellationToken>>> =
 /// `idevicesyslog` reads: unlike the legacy `syslog_relay` it carries Info and
 /// Debug messages, sub-second timestamps, and a clean process name instead of
 /// the device hostname. Each record is formatted into the text line the shared
-/// [`IosSyslogParser`] expects (see [`format_os_trace_log`]) and emitted as one
-/// string; a whole message may span lines, and Dart splits records with
-/// `parseLogRecords` rather than the CLI's line-by-line `parseLogLines`.
+/// [`IosSyslogParser`] expects (see [`format_os_trace_log`]); a whole message
+/// may span lines, and Dart splits records with `parseLogRecords` rather than
+/// the CLI's line-by-line `parseLogLines`.
+///
+/// Records are sent in batches, in order (see [`forward_in_batches`]): a busy
+/// iPhone logs thousands of records a second, and one bridge message per
+/// record kept the app's main thread busy enough to hang it (Sentry
+/// FLUTTER-AR).
 ///
 /// Connecting happens before the stream starts, so a device that refuses the
 /// service sends the stream an error the caller can show — the CLI path could
 /// only infer that from stderr after an empty stream.
 pub async fn start_ios_syslog(
-    sink: StreamSink<String>,
+    sink: StreamSink<Vec<String>>,
     udid: String,
     session_id: String,
 ) -> Result<(), IosError> {
@@ -524,40 +531,114 @@ pub async fn start_ios_syslog(
     }
 
     tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                // Biased so a pending stop wins over a line that arrived in
-                // the same poll: closing a tab should not emit one more line.
-                //
-                // Cancelling here drops an in-flight `next()`, which is only
-                // safe because we never poll the client again — we break out
-                // and drop it. Do not restructure this into a loop that keeps
-                // reading after a cancelled branch.
-                biased;
-                _ = token.cancelled() => break,
-                log = receiver.next() => {
-                    match log {
-                        // `add` fails once Dart has dropped the stream, which is
-                        // the other way this task legitimately ends.
-                        Ok(log) => if sink.add(format_os_trace_log(&log)).is_err() { break },
-                        // One record the crate can't decode (an unmapped level
-                        // byte, say) is reported only after its whole packet is
-                        // read, so the next one is still in frame: skip it
-                        // rather than end the user's stream over it.
-                        Err(error) if is_skippable_record_error(&error) => continue,
-                        // Includes the device going away mid-stream; Dart sees
-                        // end-of-stream, same as the CLI backend's EOF.
-                        Err(_) => break,
+        // Two halves joined by a channel: the reader is the only thing that
+        // polls the relay client, and the sender batches what it reads. A
+        // batch timer can't share a `select!` with `receiver.next()`, because
+        // a timer firing mid-read would drop a half-read packet.
+        let (records, batches) = unbounded_channel();
+        // Stops the reader when the sender ends first (Dart dropped the
+        // stream). A stop from Dart reaches both through the parent token.
+        let reader_token = token.child_token();
+        let reader = tokio::spawn({
+            let reader_token = reader_token.clone();
+            async move {
+                loop {
+                    tokio::select! {
+                        // Biased so a pending stop wins over a line that arrived in
+                        // the same poll: closing a tab should not emit one more line.
+                        //
+                        // Cancelling here drops an in-flight `next()`, which is only
+                        // safe because we never poll the client again — we break out
+                        // and drop it. Do not restructure this into a loop that keeps
+                        // reading after a cancelled branch.
+                        biased;
+                        _ = reader_token.cancelled() => break,
+                        log = receiver.next() => {
+                            match log {
+                                // `send` fails once the sender has ended.
+                                Ok(log) => if records.send(format_os_trace_log(&log)).is_err() { break },
+                                // One record the crate can't decode (an unmapped level
+                                // byte, say) is reported only after its whole packet is
+                                // read, so the next one is still in frame: skip it
+                                // rather than end the user's stream over it.
+                                Err(error) if is_skippable_record_error(&error) => continue,
+                                // Includes the device going away mid-stream; Dart sees
+                                // end-of-stream, same as the CLI backend's EOF.
+                                Err(_) => break,
+                            }
+                        }
                     }
                 }
             }
-        }
+        });
+        // `add` fails once Dart has dropped the stream, which is the other
+        // way this task legitimately ends.
+        forward_in_batches(
+            batches,
+            &token,
+            SYSLOG_BATCH_WINDOW,
+            SYSLOG_BATCH_MAX,
+            |batch| sink.add(batch).is_ok(),
+        )
+        .await;
+        reader_token.cancel();
+        let _ = reader.await;
         // However the loop ended, the entry is dead — drop it so the registry
         // does not grow for the life of the process.
         forget_syslog_session(&session_id);
     });
 
     Ok(())
+}
+
+/// How long a syslog batch stays open after its first record. Dart's log view
+/// only flushes every 300 ms, so this adds no visible latency.
+const SYSLOG_BATCH_WINDOW: Duration = Duration::from_millis(50);
+
+/// The most records in one syslog batch; a full batch goes out at once.
+const SYSLOG_BATCH_MAX: usize = 1000;
+
+/// Hands what arrives on `records` to `send` in order, in batches: a batch
+/// opens with the first record to arrive and goes out `window` later, or as
+/// soon as it holds `max` records. Ends when `send` returns false, when `stop`
+/// is cancelled (dropping the open batch, so a stopped stream emits nothing
+/// more), or when `records` closes (after sending what is left).
+///
+/// Not part of the Dart API: flutter_rust_bridge only scans `pub` items.
+async fn forward_in_batches<T>(
+    mut records: UnboundedReceiver<T>,
+    stop: &CancellationToken,
+    window: Duration,
+    max: usize,
+    mut send: impl FnMut(Vec<T>) -> bool,
+) {
+    let mut batch = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            // 0 only once the channel is closed and empty.
+            received = records.recv_many(&mut batch, max) => if received == 0 { return },
+        }
+        let deadline = tokio::time::Instant::now() + window;
+        while batch.len() < max {
+            let room = max - batch.len();
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => break,
+                received = records.recv_many(&mut batch, room) => {
+                    if received == 0 {
+                        send(std::mem::take(&mut batch));
+                        return;
+                    }
+                }
+            }
+        }
+        if !send(std::mem::take(&mut batch)) {
+            return;
+        }
+    }
 }
 
 /// Renders one `os_trace_relay` record into the text line [`IosSyslogParser`]
@@ -1637,6 +1718,104 @@ mod tests {
             format_os_trace_log(&record(seconds, 1_234, "boom")),
             format!("{expected_clock}.001234 backboardd(QuartzCore)[42:1036839] <Error>: boom"),
         );
+    }
+
+    /// Runs [`forward_in_batches`] to the end and returns what it sent.
+    async fn batches_of(
+        records: UnboundedReceiver<u32>,
+        stop: &CancellationToken,
+        window: Duration,
+        max: usize,
+    ) -> Vec<Vec<u32>> {
+        let mut sent = Vec::new();
+        forward_in_batches(records, stop, window, max, |batch| {
+            sent.push(batch);
+            true
+        })
+        .await;
+        sent
+    }
+
+    #[tokio::test]
+    async fn batches_records_that_arrive_together_in_order() {
+        let (tx, rx) = unbounded_channel();
+        (0..5).for_each(|n| tx.send(n).unwrap());
+        drop(tx);
+
+        let sent = batches_of(rx, &CancellationToken::new(), Duration::from_secs(5), 1000).await;
+
+        // Closing the channel sends the open batch rather than waiting out the window.
+        assert_eq!(sent, vec![vec![0, 1, 2, 3, 4]]);
+    }
+
+    #[tokio::test]
+    async fn a_full_batch_goes_out_without_waiting() {
+        let (tx, rx) = unbounded_channel();
+        (0..2500).for_each(|n| tx.send(n).unwrap());
+        drop(tx);
+
+        let sent = batches_of(rx, &CancellationToken::new(), Duration::from_secs(5), 1000).await;
+
+        assert_eq!(
+            sent.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1000, 1000, 500]
+        );
+        assert_eq!(sent.concat(), (0..2500).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn the_window_closes_a_batch_while_the_stream_stays_open() {
+        let (tx, rx) = unbounded_channel();
+        let stop = CancellationToken::new();
+        let forward = tokio::spawn({
+            let stop = stop.clone();
+            async move { batches_of(rx, &stop, Duration::from_millis(20), 1000).await }
+        });
+
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.send(3).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(tx);
+
+        assert_eq!(forward.await.unwrap(), vec![vec![1, 2], vec![3]]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_drops_the_open_batch() {
+        let (tx, rx) = unbounded_channel();
+        let stop = CancellationToken::new();
+        tx.send(1).unwrap();
+        stop.cancel();
+
+        let sent = batches_of(rx, &stop, Duration::from_secs(5), 1000).await;
+
+        assert!(sent.is_empty());
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn ends_when_send_fails() {
+        let (tx, rx) = unbounded_channel();
+        (0..3).for_each(|n| tx.send(n).unwrap());
+        let mut calls = 0;
+
+        // The channel stays open: only the failed send can end this.
+        forward_in_batches(
+            rx,
+            &CancellationToken::new(),
+            Duration::from_millis(10),
+            1,
+            |_| {
+                calls += 1;
+                false
+            },
+        )
+        .await;
+
+        assert_eq!(calls, 1);
+        drop(tx);
     }
 
     /// Whether `thread_id` really is the emitting thread: Darwin thread IDs are

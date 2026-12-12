@@ -126,8 +126,14 @@ Sep 26 23:11:50.009491 appleh16camerad(libEmbeddedSystemAUs.dylib)[136] <Debug>:
 prints (`format_os_trace_log` in `rust/src/api/ios.rs`), plus the emitting thread's ID after the
 pid (`[pid:tid]`, as NSLog writes it). So the Dart side is the CLI's: one header line per message
 plus bare continuation lines for the rest of it, and `IosSyslogParser` reads the thread ID where
-there is one (`'0'` for the CLI, whose PID/TID cell shows the PID alone). Each string sent to
-Dart is one **complete message**, embedded newlines included:
+there is one (`'0'` for the CLI, whose PID/TID cell shows the PID alone). Records cross the
+bridge in **batches** (`Stream<List<String>>`, in order): a batch opens with its first record and
+goes out 50 ms later, or at once when it holds 1,000 (`forward_in_batches`).
+`RustIosLogService` flattens them with `expand` before `parseLogRecords`. A busy iPhone logs
+tens of thousands of records a second (see *gaps closed* below), and one bridge message per
+record kept the main isolate busy enough for macOS to report the app as hung (Sentry
+FLUTTER-AR, 1.8.2). A stop drops the batch still open, so a closed tab emits nothing more.
+Each string in a batch is one **complete message**, embedded newlines included:
 
 ```
 Sep 26 23:13:41.123456 softwareupdateservicesd(MobileSoftwareUpdate)[243:1036839] <Notice>: … state:{\n    ActionText = "…";\n}
@@ -210,6 +216,9 @@ exception becomes an error event through `Stream.expand`. No timer.
 
 The controller queues normal entries in `_pendingLogs` and appends them to the `LogBuffer`
 on a 300 ms timer, so a busy stream costs one rebuild per flush instead of one per line.
+A flush updates the cached filtered list once for the whole batch (`_reconcileFilteredCache`
+takes every appended and evicted entry): checking whether that cache is stale builds the
+filter signature, and doing so per entry showed up in the FLUTTER-AR hang stacks.
 Special entries — the stream's separators, and the controller's own session markers
 (started / paused / resumed / stopped / notices) — are appended immediately. So
 `_appendImmediateLogEntry` **flushes the queue first**; without that, a marker jumped ahead

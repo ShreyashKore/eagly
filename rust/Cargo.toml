@@ -26,8 +26,8 @@ plist = "1.8"
 mdns-sd = "0.19"
 # `macros` for tokio::select!; FRB's own tokio brings only rt-multi-thread + sync. `net`, `time`
 # and `io-util` for the usbmux port forward (api/ios_network.rs); `net` also for the iOS
-# pairing listener.
-tokio = { version = "1", features = ["macros", "fs", "net", "time", "io-util", "rt"] }
+# pairing listener. `sync` for the syslog batching channel (api/ios.rs).
+tokio = { version = "1", features = ["macros", "fs", "net", "time", "io-util", "rt", "sync"] }
 tokio-util = { version = "0.7", default-features = false }
 # TCP keepalive on the wireless iOS tunnel, so a device that leaves Wi-Fi
 # without closing the connection is noticed.
