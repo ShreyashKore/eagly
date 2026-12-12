@@ -217,7 +217,8 @@ listens and turns connect/disconnect transitions into `onDeviceConnected()` /
   Every failure leaves the old bundle in place and opens the DMG for a manual update; the helper
   logs to `~/Library/Logs/Eagly/updater.log`. The script is exercised for real by
   `test/macos_updater_integration_test.dart` (ad-hoc-signed dummy app in a DMG built with
-  `hdiutil`), and `test/app_update_service_test.dart` covers the parsing and verification.
+  `hdiutil`), and `test/app_update_service_test.dart` covers the parsing and verification. See
+  **docs/APP_UPDATES.md** for the full design and its known limitations.
 - **Sentry breadcrumbs:** on macOS each Dart breadcrumb is synced to sentry-cocoa on the main
   thread, and storms of them hung the app (FLUTTER-M3/M4/M5). `SentryBreadcrumbFilter`
   (`options.beforeBreadcrumb`) collapses identical ones to one per 30 s (`repeated: n`),

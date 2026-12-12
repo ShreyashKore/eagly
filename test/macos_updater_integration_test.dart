@@ -47,6 +47,7 @@ void main() {
     bool swapOnly = false,
     bool admin = false,
     bool relaunch = false,
+    String? logFile,
     Map<String, String>? environment,
   }) {
     return Process.run('/bin/bash', [
@@ -61,7 +62,7 @@ void main() {
       '--bundle-id',
       withBundleId,
       '--log',
-      _join(work.path, 'updater.log'),
+      logFile ?? _join(work.path, 'updater.log'),
       if (!relaunch) '--no-relaunch',
       '--no-fallback-open',
       if (swapOnly) '--swap-only',
@@ -226,6 +227,28 @@ void main() {
         },
       );
 
+      slowTest('the privileged child logs to stdout, never to --log', () async {
+        final installDir = await freshInstall('0.0.1');
+        final target = _join(installDir.path, 'Fake.app');
+        final dmg = await freshGoodDmg('swap-only-log');
+        // A same-user process could symlink this; the root child must not
+        // append to it.
+        final logPath = _join(work.path, 'swap-only-must-not-exist.log');
+
+        final result = await runHelper(
+          target: target,
+          dmg: dmg,
+          swapOnly: true,
+          logFile: logPath,
+        );
+        expect(result.exitCode, 0, reason: logTail());
+
+        expect(await _versionOf(target), newVersion);
+        expect(File(logPath).existsSync(), isFalse);
+        expect(result.stdout, contains('[eagly-updater]'));
+        expect(result.stdout, contains('the swap finished'));
+      });
+
       slowTest(
         'admin mode quotes the paths and leaves the app when cancelled',
         () async {
@@ -262,6 +285,11 @@ void main() {
           expect(script, contains('--swap-only'));
           expect(script, contains('quoted form of "$target"'));
           expect(script, contains('quoted form of "${dmg.path}"'));
+
+          // The parent logs the attempt; the child never wrote to --log.
+          final log = File(_join(work.path, 'updater.log')).readAsStringSync();
+          expect(log, contains('asking for administrator privileges'));
+          expect(log, isNot(contains('the privileged helper said:')));
         },
       );
 
@@ -316,6 +344,12 @@ void main() {
             File(recorded).readAsStringSync(),
             contains('with administrator privileges'),
           );
+
+          // The privileged child's stdout (it logs there instead of to --log)
+          // is appended to the parent's log.
+          final log = File(_join(work.path, 'updater.log')).readAsStringSync();
+          expect(log, contains('the privileged helper said:'));
+          expect(log, contains('the swap finished'));
         },
       );
 
@@ -458,7 +492,10 @@ void main() {
         );
         expect(result.exitCode, isNot(0), reason: logTail());
 
-        expect(File(target).existsSync(), isFalse);
+        expect(
+          FileSystemEntity.typeSync(target, followLinks: false),
+          FileSystemEntityType.notFound,
+        );
         expect(
           _leftoverNames(installDir)
               .where((name) => name.startsWith('.eagly-old-')),
@@ -656,6 +693,12 @@ List<String> _leftoverNames(Directory directory) {
 }
 
 bool _isImageAttached(String dmgPath) {
-  final info = Process.runSync('hdiutil', ['info'], stdoutEncoding: utf8);
+  final info = Process.runSync(
+    'hdiutil',
+    ['info'],
+    stdoutEncoding: utf8,
+    stderrEncoding: utf8,
+  );
+  expect(info.exitCode, 0, reason: 'hdiutil info failed: ${info.stderr}');
   return (info.stdout as String).contains(dmgPath);
 }

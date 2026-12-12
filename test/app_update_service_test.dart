@@ -37,6 +37,39 @@ void main() {
     );
   });
 
+  group('Windows installer launcher', () {
+    test('passes the pid and installer path through the environment', () {
+      const installerPath = r'C:\Users\me\Downloads\eagly-1.2.3.exe';
+      final launcher = AppUpdateService.buildWindowsInstallerLauncher(
+        processId: 4321,
+        installerPath: installerPath,
+      );
+
+      expect(launcher.executable, 'powershell.exe');
+      expect(launcher.environment, containsPair('EAGLY_UPDATER_PID', '4321'));
+      expect(
+        launcher.environment,
+        containsPair('EAGLY_UPDATER_INSTALLER', installerPath),
+      );
+
+      final commandIndex = launcher.arguments.indexOf('-Command');
+      expect(commandIndex, greaterThanOrEqualTo(0));
+      final command = launcher.arguments[commandIndex + 1];
+      // Nothing user-supplied is interpolated into the command text.
+      expect(command, isNot(contains('4321')));
+      expect(command, isNot(contains('eagly-1.2.3.exe')));
+      expect(command, isNot(contains('param(')));
+      expect(command, contains(r'[int]$env:EAGLY_UPDATER_PID'));
+      expect(
+        command,
+        contains(r'Start-Process -FilePath $env:EAGLY_UPDATER_INSTALLER'),
+      );
+      // The values ride only in the environment, never as extra arguments.
+      expect(launcher.arguments, isNot(contains('4321')));
+      expect(launcher.arguments, isNot(contains(installerPath)));
+    });
+  });
+
   group('release asset parsing', () {
     const assetName = 'eagly-macos.dmg';
     const version = '1.8.5';
@@ -311,7 +344,7 @@ void main() {
         ),
         UpdateInstallMode.silent,
       );
-    });
+    }, skip: Platform.isWindows ? 'installModeFor uses /bin/sh' : false);
   });
 
   group(

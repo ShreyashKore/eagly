@@ -17,7 +17,16 @@ import '../../presentation/components/snack_bars.dart';
 /// Only *actionable* states render anything: available, downloading, and
 /// ready-to-install. Checking / up-to-date / dismissed / error all collapse to
 /// nothing, so the header never nags on a normal or offline launch.
-class const AppUpdateChip({super.key}) extends StatelessWidget {
+class const AppUpdateChip({super.key}) extends StatefulWidget {
+  @override
+  State<AppUpdateChip> createState() => _AppUpdateChipState();
+}
+
+class _AppUpdateChipState extends State<AppUpdateChip> {
+  /// Set before the confirm dialog opens, so a second tap cannot start another
+  /// install attempt while one is in flight.
+  bool _installing = false;
+
   @override
   Widget build(BuildContext context) {
     if (!AppUpdateService.isSupported) return const SizedBox.shrink();
@@ -96,6 +105,9 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
     String latestVersion,
     VoidCallback checkForUpdate,
   ) async {
+    if (_installing) return;
+    _installing = true;
+
     final shouldInstall = await showConfirmDialog(
       context,
       title: 'Quit Eagly to install update?',
@@ -106,17 +118,28 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
                 'Save any unfinished work before continuing.',
       confirmLabel: 'Quit and install',
     );
-    if (!shouldInstall || !context.mounted) return;
+    if (!shouldInstall || !context.mounted) {
+      _installing = false;
+      return;
+    }
 
     try {
       await AppUpdateService.quitAndInstall(latestVersion);
+      // On success Eagly exits. The guard stays set so nothing starts a second
+      // attempt while it quits.
     } on UpdateDownloadDamagedException {
-      // `quitAndInstall` already deleted the bad file. Re-check so the pill
-      // goes back to "Update" and a fresh download can start.
-      checkForUpdate();
+      _installing = false;
+      // A release published since the download would leave the memoised size
+      // and digest stale: fetch fresh metadata so the new download is checked
+      // against what is actually published.
+      AppUpdateService.resetReleaseCache();
       if (!context.mounted) return;
+      // `checkForUpdate` calls `setState` in `updat`, so the widget must still
+      // be mounted. Re-checking puts the pill back to "Update".
+      checkForUpdate();
       showMessageSnackBar(context, updateDownloadDamagedMessage);
     } on Object catch (error) {
+      _installing = false;
       if (!context.mounted) return;
       showMessageSnackBar(context, 'Could not start the installer: $error');
     }

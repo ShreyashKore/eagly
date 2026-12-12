@@ -86,8 +86,9 @@ class const AppUpdateService._() {
   static DateTime? _cachedReleaseAt;
   static Future<Map<String, dynamic>>? _releaseInFlight;
 
-  /// Drops the memoised release payload (tests, and a forced re-check).
-  @visibleForTesting
+  /// Drops the memoised release payload, so the next lookup asks GitHub again.
+  /// The chip calls this after a damaged download: a release published since
+  /// then would make the memoised size and digest stale.
   static void resetReleaseCache() {
     _cachedRelease = null;
     _cachedReleaseAt = null;
@@ -159,10 +160,13 @@ class const AppUpdateService._() {
   }
 
   /// The asset published for this platform in the release of [version], or
-  /// `null` when the cached release is for another version, its payload can't
-  /// be read, or it lists no asset of ours.
+  /// `null` when that release can't be read or lists no asset of ours.
+  ///
+  /// The memoised *latest* release is read first. A newer release may have come
+  /// out since the download, so when its tag doesn't match [version] this asks
+  /// GitHub for that exact tag instead of giving up on the checks.
   static Future<ReleaseAsset?> releaseAssetForVersion(String version) async {
-    final Map<String, dynamic> payload;
+    Map<String, dynamic>? payload;
     try {
       payload = await _fetchLatestRelease();
     } on Object catch (error) {
@@ -170,9 +174,55 @@ class const AppUpdateService._() {
         'Could not read the release asset for v$version',
         detail: '$error',
       );
+    }
+
+    if (payload != null) {
+      final asset = assetInRelease(payload, version: version);
+      if (asset != null) return asset;
+      final tag = payload['tag_name'];
+      if (tag is String && _stripV(tag) == version) {
+        // This *is* the release we downloaded, and it lists no usable asset of
+        // ours: nothing better to look at.
+        return null;
+      }
+    }
+
+    final tagged = await _fetchTaggedRelease(version);
+    if (tagged == null) return null;
+    return assetInRelease(tagged, version: version);
+  }
+
+  /// The release of the exact tag `v$version`, for when the latest release has
+  /// moved on since the download. `null` when the lookup fails.
+  static Future<Map<String, dynamic>?> _fetchTaggedRelease(
+    String version,
+  ) async {
+    final url =
+        'https://api.github.com/repos/${AppConstants.repoOwner}/'
+        '${AppConstants.repoName}/releases/tags/v$version';
+    try {
+      final res = await http.get(Uri.parse(url), headers: _headers);
+      if (res.statusCode != 200) {
+        _log.warning(
+          'GitHub release lookup for v$version failed (${res.statusCode})',
+        );
+        return null;
+      }
+      final payload = jsonDecode(res.body);
+      if (payload is! Map<String, dynamic>) {
+        _log.warning(
+          'GitHub release lookup for v$version returned an unexpected payload.',
+        );
+        return null;
+      }
+      return payload;
+    } on Object catch (error) {
+      _log.warning(
+        'Could not read the release for v$version',
+        detail: '$error',
+      );
       return null;
     }
-    return assetInRelease(payload, version: version);
   }
 
   /// Parses the asset entry for [assetName] (the platform's stable artifact)
@@ -318,12 +368,15 @@ class const AppUpdateService._() {
   /// Verifies the downloaded installer, then installs it and quits.
   ///
   /// Throws [UpdateDownloadDamagedException] — after deleting the bad file —
-  /// when the download can't be trusted. Nothing quits in that case, so the
-  /// chip can reset itself and ask the user to download it again.
+  /// when the download is missing or can't be trusted. Nothing quits in that
+  /// case, so the chip can reset itself and ask the user to download it again.
   static Future<void> quitAndInstall(String version) async {
     final installer = await getDownloadFileLocation(version);
     if (!await installer.exists()) {
-      throw StateError('The downloaded installer could not be found.');
+      // The cache may have been cleared since the download; that is a broken
+      // download like any other and must send the chip back to "Update".
+      _log.warning('The downloaded installer is gone', detail: installer.path);
+      throw const UpdateDownloadDamagedException();
     }
     await _verifyInstaller(installer, version);
 
@@ -379,19 +432,16 @@ class const AppUpdateService._() {
   /// replaced in place.
   static Future<void> _openInstallerAfterExit(File installer) async {
     if (Platform.isWindows) {
-      await Process.start('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-WindowStyle',
-        'Hidden',
-        '-Command',
-        'param([int]\$appProcessId, [string]\$installerPath) '
-            '{ while (Get-Process -Id \$appProcessId '
-            '-ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 100 }; '
-            'Start-Process -FilePath \$installerPath }',
-        '$pid',
-        installer.path,
-      ], mode: ProcessStartMode.detached);
+      final launcher = buildWindowsInstallerLauncher(
+        processId: pid,
+        installerPath: installer.path,
+      );
+      await Process.start(
+        launcher.executable,
+        launcher.arguments,
+        environment: launcher.environment,
+        mode: ProcessStartMode.detached,
+      );
       return;
     }
 
@@ -405,6 +455,46 @@ class const AppUpdateService._() {
       opener,
       installer.path,
     ], mode: ProcessStartMode.detached);
+  }
+
+  /// How the Windows waiter is started: PowerShell, its fixed arguments, and the
+  /// environment carrying the two values it needs.
+  ///
+  /// Windows PowerShell 5.1 only parses `param(...)` as a script's first
+  /// statement, and extra `-Command` arguments are appended to the command text
+  /// rather than bound to it — the old form was a parse error, so the installer
+  /// never opened. Values go through the environment instead, which also keeps
+  /// the path out of the command text.
+  @visibleForTesting
+  static ({
+    String executable,
+    List<String> arguments,
+    Map<String, String> environment,
+  })
+  buildWindowsInstallerLauncher({
+    required int processId,
+    required String installerPath,
+  }) {
+    const pidVariable = 'EAGLY_UPDATER_PID';
+    const installerVariable = 'EAGLY_UPDATER_INSTALLER';
+    return (
+      executable: 'powershell.exe',
+      arguments: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        '\$appPid = [int]\$env:$pidVariable; '
+            'while (Get-Process -Id \$appPid -ErrorAction SilentlyContinue) '
+            '{ Start-Sleep -Milliseconds 100 }; '
+            'Start-Process -FilePath \$env:$installerVariable',
+      ],
+      environment: {
+        pidVariable: '$processId',
+        installerVariable: installerPath,
+      },
+    );
   }
 
   // ── macOS in-place update ─────────────────────────────────────────────────
@@ -455,29 +545,48 @@ class const AppUpdateService._() {
   }
 
   /// `hdiutil verify`: the UDIF checksums catch corruption a size check can't.
-  /// Throws when the image is unreadable or damaged.
+  ///
+  /// Throws [UpdateDownloadDamagedException] only when hdiutil ran and reported
+  /// damage. Not being able to start it at all is not the image's fault: that is
+  /// logged and the image stays unverified, since the helper validates the app
+  /// again after mounting it.
   static Future<void> verifyDiskImage(File dmg) async {
-    final result = await Process.run(
-      'hdiutil',
-      ['verify', dmg.path],
-      stdoutEncoding: null,
-      stderrEncoding: null,
-    );
+    final ProcessResult result;
+    try {
+      result = await Process.run(
+        'hdiutil',
+        ['verify', dmg.path],
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      );
+    } on ProcessException catch (error) {
+      _log.warning('Could not run hdiutil verify', detail: '$error');
+      return;
+    }
     if (result.exitCode != 0) {
       final stderr = result.stderr is List<int>
           ? const Utf8Decoder(allowMalformed: true)
                 .convert(result.stderr as List<int>)
           : '${result.stderr}';
-      throw ProcessException(
-        'hdiutil',
-        ['verify', dmg.path],
-        stderr.trim(),
-        result.exitCode,
+      _log.warning(
+        'The downloaded disk image did not verify',
+        detail: stderr.trim(),
       );
+      throw const UpdateDownloadDamagedException();
     }
   }
 
   static Future<void> _startMacInstaller(File dmg, String version) async {
+    try {
+      await verifyDiskImage(dmg);
+    } on UpdateDownloadDamagedException {
+      // The size and digest matched (or weren't published), but the image's
+      // own checksums don't: that file can only fail to install.
+      _log.error('The downloaded disk image is damaged');
+      await _discard(dmg);
+      rethrow;
+    }
+
     final bundlePath = bundlePathFor(Platform.resolvedExecutable);
     if (bundlePath == null) {
       _log.warning(
@@ -485,16 +594,6 @@ class const AppUpdateService._() {
       );
       await _openInstallerAfterExit(dmg);
       return;
-    }
-
-    try {
-      await verifyDiskImage(dmg);
-    } on Object catch (error) {
-      // The size and digest matched (or weren't published), but the image's
-      // own checksums don't: that file can only fail to install.
-      _log.error('The downloaded disk image is damaged', detail: '$error');
-      await _discard(dmg);
-      throw const UpdateDownloadDamagedException();
     }
 
     var mode = UpdateInstallMode.fallback;
@@ -513,12 +612,23 @@ class const AppUpdateService._() {
       return;
     }
 
-    await _startMacHelper(
-      dmg: dmg,
-      target: bundlePath,
-      version: version,
-      mode: mode,
-    );
+    try {
+      await _startMacHelper(
+        dmg: dmg,
+        target: bundlePath,
+        version: version,
+        mode: mode,
+      );
+    } on Object catch (error) {
+      // The temp folder, the script write or the spawn failed. Let the user
+      // finish by hand after Eagly quits; if that fails too the error
+      // propagates, so nothing quits.
+      _log.error(
+        'Could not start the in-place updater; opening the installer instead',
+        detail: '$error',
+      );
+      await _openInstallerAfterExit(dmg);
+    }
   }
 
   /// Writes [macosHelperScript] to a private temp folder and starts it
@@ -613,6 +723,13 @@ SWAPPED=0
 log() {
   local message
   message="$(date '+%Y-%m-%d %H:%M:%S') [eagly-updater] $*"
+  # The --swap-only child runs as root with arguments a same-user process could
+  # have planted, so it must not append to a path that process may have made a
+  # symlink. It prints to stdout instead, and the parent adds that to its log.
+  if [[ "$SWAP_ONLY" -eq 1 ]]; then
+    printf '%s\n' "$message"
+    return 0
+  fi
   printf '%s\n' "$message" >>"$LOG_FILE" 2>/dev/null || true
 }
 
@@ -659,6 +776,20 @@ cleanup() {
   local status=$?
   trap - EXIT
 
+  # Put the old app back before anything that can block (a detach, a removal):
+  # a second rename may have failed after the old app was moved aside, and the
+  # user must never be left without an app because cleanup stalled first.
+  if [[ "$status" -ne 0 && "$SWAPPED" -eq 0 && -n "$OLD_APP" &&
+    -d "$OLD_APP" && ! -e "$TARGET" ]]; then
+    local previous="$OLD_APP"
+    if mv "$previous" "$TARGET"; then
+      OLD_APP=""
+      log "put the previous app back at $TARGET (it was at $previous)"
+    else
+      log "ERROR: could not put the previous app back; it is at $previous"
+    fi
+  fi
+
   detach_image || true
   if [[ -n "$STAGING_DIR" && -d "$STAGING_DIR" ]]; then
     rm -rf -- "$STAGING_DIR" || log "WARNING: could not remove $STAGING_DIR"
@@ -671,18 +802,6 @@ cleanup() {
         open "$TARGET" >/dev/null 2>&1 || true
       fi
     else
-      # A second rename may have failed after the old app was moved aside. If
-      # the target is gone but the old copy is still there, put it back before
-      # falling back to the DMG — never leave the user without an app.
-      if [[ -n "$OLD_APP" && -d "$OLD_APP" && ! -e "$TARGET" ]]; then
-        local previous="$OLD_APP"
-        if mv "$previous" "$TARGET"; then
-          OLD_APP=""
-          log "put the previous app back at $TARGET (it was at $previous)"
-        else
-          log "ERROR: could not put the previous app back; it is at $previous"
-        fi
-      fi
       if [[ -d "$TARGET" ]]; then
         log "the update failed; $TARGET was left untouched"
       else
@@ -761,7 +880,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-prepare_log_file
+# The privileged child ignores --log (see log()) and never writes to it.
+if [[ "$SWAP_ONLY" -eq 1 ]]; then
+  LOG_FILE="/dev/null"
+else
+  prepare_log_file
+fi
 log "started with: $START_ARGS"
 
 [[ -n "$DMG" ]] || fail "--dmg is required"
@@ -932,7 +1056,7 @@ applescript_literal() {
 # The bundle's folder needs root: re-run this same script (same arguments) with
 # --swap-only through `do shell script ... with administrator privileges`.
 run_admin_swap() {
-  local apple_expr argument
+  local apple_expr argument output status
   # The privileged child mounts the image itself, and a second attach of an
   # image that is still mounted here fails with "Resource busy". Nothing below
   # needs the mount: the child re-validates from its own.
@@ -949,7 +1073,16 @@ run_admin_swap() {
     apple_expr="$apple_expr & \" \" & quoted form of $(applescript_literal "$argument")"
   done
 
-  if osascript -e "do shell script $apple_expr with administrator privileges"; then
+  status=0
+  output="$(osascript -e "do shell script $apple_expr with administrator privileges" 2>&1)" ||
+    status=$?
+  # The child runs with --swap-only and logs to stdout; osascript hands that
+  # back as its own output, so it ends up in this log after all.
+  if [[ -n "$output" ]]; then
+    log "the privileged helper said: $output"
+  fi
+
+  if [[ "$status" -eq 0 ]]; then
     if [[ "$(plist_value CFBundleShortVersionString "$TARGET")" == "$VERSION" ]]; then
       SWAPPED=1
       log "the privileged helper installed the update"
