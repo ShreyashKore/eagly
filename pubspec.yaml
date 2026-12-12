@@ -50,6 +50,8 @@ dependencies:
   flutter_svg: ^2.3.0
   updat: ^1.4.0
   http: ^1.6.0
+  # Sha256 of the downloaded installer (GitHub Releases' `digest` field).
+  crypto: ^3.0.7
   archive: ^4.0.9
   flutter_rust_bridge: 2.13.0
   # Runs hook/build.dart, which builds rust/ during `flutter build|run|test`.

@@ -198,6 +198,28 @@ listens and turns connect/disconnect transitions into `onDeviceConnected()` /
   C++ target; the release job checks the installed setup.exe and the .msix with
   `scripts/check_windows_vc_runtime.ps1`. Keep fastforge's targets in `exe,msix` order — the
   msix step deletes the runtime DLLs from `build/`.
+- **App updates:** `AppUpdateChip` wraps `updat` — keep `openOnDownload: false`; nothing installs
+  until the user confirms Restart — and `AppUpdateService` supplies the release metadata,
+  verification and install. The release payload is fetched once and memoised
+  (`_releaseCacheTtl`), and read for the platform asset's `size` and optional `digest`
+  (`sha256:<hex>`); `verifyDownload` checks both (streaming the hash) on every platform before
+  anything quits. A failed check deletes the file, re-runs the chip's check so the pill goes back
+  to "Update", and says the download was incomplete — it never quits. A macOS download goes to
+  `~/Library/Caches/<bundle id>/updates/` (the user never needs the file); Windows and Linux keep
+  `~/Downloads`. On macOS the confirm first runs a pre-flight (`hdiutil verify`, current-bundle
+  detection) and then starts `AppUpdateService.macosHelperScript` (a Dart string, so it ships in
+  the binary and is testable) detached: it waits for the pid to exit, mounts the DMG read-only,
+  validates the new app (bundle id, version, `codesign --verify --deep --strict`, and the Team ID
+  when the old app has one), stages a verified copy next to the old bundle on the same volume,
+  swaps with two renames behind a rollback, and reopens it. An app running translocated or from
+  `/Volumes` cannot be replaced, and a folder this user may not write would need root, so both
+  fall back to opening the DMG after quitting — Eagly has no privileged helper (see
+  **plan/APP_UPDATES.md**).
+  Every failure leaves the old bundle in place and opens the DMG for a manual update; the helper
+  logs to `~/Library/Logs/Eagly/updater.log`. The script is exercised for real by
+  `test/macos_updater_integration_test.dart` (ad-hoc-signed dummy app in a DMG built with
+  `hdiutil`), and `test/app_update_service_test.dart` covers the parsing and verification. See
+  **docs/APP_UPDATES.md** for the full design and its known limitations.
 - **Sentry breadcrumbs:** on macOS each Dart breadcrumb is synced to sentry-cocoa on the main
   thread, and storms of them hung the app (FLUTTER-M3/M4/M5). `SentryBreadcrumbFilter`
   (`options.beforeBreadcrumb`) collapses identical ones to one per 30 s (`repeated: n`),

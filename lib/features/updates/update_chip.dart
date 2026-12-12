@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:eagly/constants/app_constants.dart';
 import 'package:eagly/services/app_update_service.dart';
 import 'package:eagly/services/eagly_info_service.dart';
@@ -6,6 +8,7 @@ import 'package:updat/updat.dart';
 
 import 'components/update_pill.dart';
 import '../../presentation/components/confirm_dialog.dart';
+import '../../presentation/components/snack_bars.dart';
 
 /// A quiet header pill that surfaces app updates. It wraps [UpdatWidget] — which
 /// checks the latest GitHub release once on mount — with a compact chip that
@@ -14,7 +17,16 @@ import '../../presentation/components/confirm_dialog.dart';
 /// Only *actionable* states render anything: available, downloading, and
 /// ready-to-install. Checking / up-to-date / dismissed / error all collapse to
 /// nothing, so the header never nags on a normal or offline launch.
-class const AppUpdateChip({super.key}) extends StatelessWidget {
+class const AppUpdateChip({super.key}) extends StatefulWidget {
+  @override
+  State<AppUpdateChip> createState() => _AppUpdateChipState();
+}
+
+class _AppUpdateChipState extends State<AppUpdateChip> {
+  /// Set before the confirm dialog opens, so a second tap cannot start another
+  /// install attempt while one is in flight.
+  bool _installing = false;
+
   @override
   Widget build(BuildContext context) {
     if (!AppUpdateService.isSupported) return const SizedBox.shrink();
@@ -26,6 +38,12 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
       getBinaryUrl: AppUpdateService.getBinaryUrl,
       getDownloadFileLocation: AppUpdateService.getDownloadFileLocation,
       getChangelog: AppUpdateService.getChangelog,
+      // `updat` defaults this to true and launches the installer from
+      // `startUpdate()` the moment the download finishes, which opens the DMG
+      // while Eagly is still running. [AppUpdateService.quitAndInstall] is the
+      // only thing that installs, once the user confirms the Restart pill and
+      // Eagly quits, so keep every automatic path off.
+      openOnDownload: false,
       updateChipBuilder: _buildChip,
     );
   }
@@ -62,10 +80,16 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
         return UpdatePill(
           icon: Icons.check_circle_rounded,
           label: 'Restart',
-          tooltip: 'Quit Eagly and open the downloaded installer',
+          tooltip: Platform.isMacOS
+              ? 'Quit Eagly and install the update'
+              : 'Quit Eagly and open the downloaded installer',
           onTap: latestVersion == null
               ? null
-              : () => _confirmQuitAndInstall(context, latestVersion),
+              : () => _confirmQuitAndInstall(
+                  context,
+                  latestVersion,
+                  checkForUpdate,
+                ),
         );
       case UpdatStatus.error:
       case UpdatStatus.checking:
@@ -79,24 +103,45 @@ class const AppUpdateChip({super.key}) extends StatelessWidget {
   Future<void> _confirmQuitAndInstall(
     BuildContext context,
     String latestVersion,
+    VoidCallback checkForUpdate,
   ) async {
+    if (_installing) return;
+    _installing = true;
+
     final shouldInstall = await showConfirmDialog(
       context,
       title: 'Quit Eagly to install update?',
-      message:
-          'Eagly will quit, then open the downloaded v$latestVersion installer. '
-          'Save any unfinished work before continuing.',
+      message: Platform.isMacOS
+          ? 'Eagly will quit, install v$latestVersion and reopen. '
+                'Save any unfinished work first.'
+          : 'Eagly will quit, then open the downloaded v$latestVersion installer. '
+                'Save any unfinished work before continuing.',
       confirmLabel: 'Quit and install',
     );
-    if (!shouldInstall || !context.mounted) return;
+    if (!shouldInstall || !context.mounted) {
+      _installing = false;
+      return;
+    }
 
     try {
-      await AppUpdateService.quitAndOpenInstaller(latestVersion);
-    } on Object catch (error) {
+      await AppUpdateService.quitAndInstall(latestVersion);
+      // On success Eagly exits. The guard stays set so nothing starts a second
+      // attempt while it quits.
+    } on UpdateDownloadDamagedException {
+      _installing = false;
+      // A release published since the download would leave the memoised size
+      // and digest stale: fetch fresh metadata so the new download is checked
+      // against what is actually published.
+      AppUpdateService.resetReleaseCache();
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not start the installer: $error')),
-      );
+      // `checkForUpdate` calls `setState` in `updat`, so the widget must still
+      // be mounted. Re-checking puts the pill back to "Update".
+      checkForUpdate();
+      showMessageSnackBar(context, updateDownloadDamagedMessage);
+    } on Object catch (error) {
+      _installing = false;
+      if (!context.mounted) return;
+      showMessageSnackBar(context, 'Could not start the installer: $error');
     }
   }
 }
